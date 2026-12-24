@@ -988,7 +988,7 @@ class MeshMonitorSyncManager:
             "items": plan["items"],
         }
 
-    def run_sync(self, *, kind: str = "manual") -> dict[str, Any]:
+    def run_sync(self, *, kind: str = "manual", owner_id: int | None = None) -> dict[str, Any]:
         if not self._lock.acquire(blocking=False):
             if kind == "periodic":
                 self.db.save_meshmonitor_status(kind="periodic", result="busy", error=None)
@@ -1007,7 +1007,12 @@ class MeshMonitorSyncManager:
                 timeout_s=cfg["timeout_s"],
             )
             plan = plan_sync(self.db, self.dem, cfg, raw_nodes, fetch_dem=True)
-            applied = self.db.apply_meshmonitor_plan(plan["source_id"], plan["operations"])
+            eff_owner = owner_id
+            if eff_owner is None:
+                admins = [u for u in self.db.list_users() if u.get("role") == "admin" and u.get("status") == "active"]
+                if admins:
+                    eff_owner = int(admins[0]["id"])
+            applied = self.db.apply_meshmonitor_plan(plan["source_id"], plan["operations"], owner_id=eff_owner)
             self.db.save_meshmonitor_status(
                 kind=kind,
                 result="ok",

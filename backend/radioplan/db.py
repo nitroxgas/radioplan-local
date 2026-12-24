@@ -14,6 +14,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
+from .auth import BootstrapAlreadyDoneError
+
 APP_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -298,6 +300,61 @@ CREATE TABLE IF NOT EXISTS meshmonitor_status (
     last_error TEXT,
     last_counts_json TEXT
 );
+
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    email TEXT NOT NULL DEFAULT '',
+    display_name TEXT NOT NULL DEFAULT '',
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user')),
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'active', 'rejected', 'disabled')),
+    home_site_id INTEGER REFERENCES sites(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL,
+    approved_at TEXT,
+    approved_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    last_login_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    csrf_token TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    ip TEXT NOT NULL DEFAULT '',
+    user_agent TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS password_reset_codes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    code_hash TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_reset_codes_user ON password_reset_codes(user_id);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    action TEXT NOT NULL,
+    target_type TEXT NOT NULL DEFAULT '',
+    target_id TEXT NOT NULL DEFAULT '',
+    detail_json TEXT NOT NULL DEFAULT '{}',
+    ip TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at DESC);
 """
 
 
@@ -335,10 +392,56 @@ class Database:
         finally:
             conn.close()
 
-    def init_db(self) -> None:
-        """Cria o schema e faz seed dos 6 presets em PT-BR de forma idempotente."""
+    def _backup_pre_f3_if_needed(self) -> Path | None:
+        """Backup consistente com WAL via sqlite3.Connection.backup() antes da 1ª migração Fase 3 (A6)."""
+        if not self.db_path.is_file() or self.db_path.stat().st_size == 0:
+            return None
+        bak_path = self.db_path.with_name(self.db_path.name + ".pre-f3.bak")
+        if bak_path.exists():
+            return None
+        src = sqlite3.connect(str(self.db_path), timeout=10.0)
+        try:
+            src.execute("PRAGMA busy_timeout=5000")
+            has_users = src.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'"
+            ).fetchone()
+            if has_users is not None:
+                return None
+            tmp_bak = self.db_path.with_name(self.db_path.name + ".pre-f3.bak.tmp")
+            try:
+                if tmp_bak.exists():
+                    tmp_bak.unlink()
+                dst = sqlite3.connect(str(tmp_bak))
+                try:
+                    src.backup(dst)
+                finally:
+                    dst.close()
+                os.replace(tmp_bak, bak_path)
+            except BaseException:
+                try:
+                    tmp_bak.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
+            return bak_path
+        finally:
+            src.close()
+
+    @staticmethod
+    def _migrate_null_owners_in_conn(conn: sqlite3.Connection, owner_id: int) -> None:
+        for tbl in ("sites", "links", "coverages", "combined_coverages", "presets", "antennas"):
+            conn.execute(f"UPDATE {tbl} SET owner_id = ? WHERE owner_id IS NULL", (owner_id,))
+        row = conn.execute("SELECT home_site_id FROM users WHERE id = ?", (owner_id,)).fetchone()
+        if row and row["home_site_id"] is None:
+            home = conn.execute("SELECT id FROM sites WHERE is_home = 1 ORDER BY id ASC LIMIT 1").fetchone()
+            if home:
+                conn.execute("UPDATE users SET home_site_id = ? WHERE id = ?", (int(home["id"]), owner_id))
+
+    def init_db(self, auth_mode: str = "local") -> None:
+        """Cria o schema, faz backup pré-F3 (A6) e migra colunas/presets de forma idempotente."""
         self.coverages_dir.mkdir(parents=True, exist_ok=True)
         self.combined_dir.mkdir(parents=True, exist_ok=True)
+        self._backup_pre_f3_if_needed()
         now = _now_iso()
         with self._connect() as conn:
             conn.executescript(_SCHEMA_SQL)
@@ -380,6 +483,33 @@ class Database:
                         p["use_two_rays"], p["antenna_type"], now, now,
                     ),
                 )
+            # Migração aditiva Fase 3 (Marco 9): owner_id + is_public em todas as tabelas de recursos
+            for tbl in ("sites", "links", "coverages", "combined_coverages", "presets", "antennas"):
+                t_cols = {row["name"] for row in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+                if "owner_id" not in t_cols:
+                    conn.execute(f"ALTER TABLE {tbl} ADD COLUMN owner_id INTEGER")
+                if "is_public" not in t_cols:
+                    conn.execute(f"ALTER TABLE {tbl} ADD COLUMN is_public INTEGER NOT NULL DEFAULT 0")
+                conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{tbl}_owner_public ON {tbl}(owner_id, is_public)")
+
+            if auth_mode == "local":
+                local_row = conn.execute("SELECT id FROM users WHERE username = 'local'").fetchone()
+                if local_row is None:
+                    any_user = conn.execute("SELECT id FROM users ORDER BY id ASC LIMIT 1").fetchone()
+                    if any_user is None:
+                        cur = conn.execute(
+                            """
+                            INSERT INTO users (id, username, email, display_name, password_hash, role, status, created_at, approved_at)
+                            VALUES (1, 'local', '', 'Administrador Local', '!local-mode-disabled!', 'admin', 'active', ?, ?)
+                            """,
+                            (now, now),
+                        )
+                        local_id = int(cur.lastrowid)
+                    else:
+                        local_id = int(any_user["id"])
+                else:
+                    local_id = int(local_row["id"])
+                self._migrate_null_owners_in_conn(conn, local_id)
             conn.commit()
 
     def pragmas(self) -> dict[str, Any]:
@@ -394,6 +524,7 @@ class Database:
     def _row_to_site(row: sqlite3.Row) -> dict[str, Any]:
         d = dict(row)
         d["is_home"] = bool(d["is_home"])
+        d["is_public"] = bool(d.get("is_public", 0))
         return d
 
     def list_sites(self, q: str | None = None, group: str | None = None) -> list[dict[str, Any]]:
@@ -431,8 +562,8 @@ class Database:
                 """
                 INSERT INTO sites (
                     name, lat, lon, elevation_m, group_name, description, zoom,
-                    is_home, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    is_home, owner_id, is_public, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     data["name"].strip(),
@@ -443,6 +574,8 @@ class Database:
                     (data.get("description") or "").strip(),
                     int(data.get("zoom", 15)),
                     is_home,
+                    data.get("owner_id"),
+                    1 if data.get("is_public") else 0,
                     now,
                     now,
                 ),
@@ -475,17 +608,18 @@ class Database:
             "group_name": (data.get("group_name", existing["group_name"]) or "").strip(),
             "description": (data.get("description", existing["description"]) or "").strip(),
             "zoom": int(data.get("zoom", existing["zoom"])),
+            "is_public": int(bool(existing["is_public"] if "is_public" not in data or data["is_public"] is None else data["is_public"])),
         }
         with self._connect() as conn:
             conn.execute(
                 """
                 UPDATE sites
-                SET name=?, lat=?, lon=?, elevation_m=?, group_name=?, description=?, zoom=?, updated_at=?
+                SET name=?, lat=?, lon=?, elevation_m=?, group_name=?, description=?, zoom=?, is_public=?, updated_at=?
                 WHERE id=?
                 """,
                 (
                     fields["name"], fields["lat"], fields["lon"], fields["elevation_m"],
-                    fields["group_name"], fields["description"], fields["zoom"], now, site_id,
+                    fields["group_name"], fields["description"], fields["zoom"], fields["is_public"], now, site_id,
                 ),
             )
             if mark_meshmonitor_manual:
@@ -557,6 +691,7 @@ class Database:
         d = dict(row)
         d["use_two_rays"] = bool(d["use_two_rays"])
         d["is_builtin"] = bool(d["is_builtin"])
+        d["is_public"] = bool(d.get("is_public", 0))
         return d
 
     def list_presets(self) -> list[dict[str, Any]]:
@@ -578,8 +713,8 @@ class Database:
                     name, description, freq_mhz, tx_power_w, tx_line_loss_db,
                     tx_antenna_gain_dbi, rx_antenna_gain_dbi, rx_line_loss_db,
                     rx_sensitivity_dbm, reliability_pct, use_two_rays, antenna_type,
-                    is_builtin, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                    is_builtin, owner_id, is_public, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
                 """,
                 (
                     data["name"].strip(),
@@ -594,6 +729,8 @@ class Database:
                     float(data.get("reliability_pct", 70.0)),
                     1 if data.get("use_two_rays") else 0,
                     str(data.get("antenna_type", "Omni")),
+                    data.get("owner_id"),
+                    1 if data.get("is_public") else 0,
                     now,
                     now,
                 ),
@@ -615,7 +752,7 @@ class Database:
                     name=?, description=?, freq_mhz=?, tx_power_w=?, tx_line_loss_db=?,
                     tx_antenna_gain_dbi=?, rx_antenna_gain_dbi=?, rx_line_loss_db=?,
                     rx_sensitivity_dbm=?, reliability_pct=?, use_two_rays=?, antenna_type=?,
-                    updated_at=?
+                    is_public=?, updated_at=?
                 WHERE id=?
                 """,
                 (
@@ -631,6 +768,7 @@ class Database:
                     float(data.get("reliability_pct", existing["reliability_pct"])),
                     1 if data.get("use_two_rays", existing["use_two_rays"]) else 0,
                     str(data.get("antenna_type", existing["antenna_type"])),
+                    int(bool(existing["is_public"] if "is_public" not in data or data["is_public"] is None else data["is_public"])),
                     now,
                     preset_id,
                 ),
@@ -651,6 +789,7 @@ class Database:
         d = dict(row)
         d["params"] = json.loads(d.pop("params_json"))
         d["result"] = json.loads(d.pop("result_json"))
+        d["is_public"] = bool(d.get("is_public", 0))
         return d
 
     def list_links(
@@ -689,8 +828,8 @@ class Database:
                 INSERT INTO links (
                     name, description, tx_site_id, rx_site_id, tx_name, tx_lat, tx_lon,
                     tx_antenna_height_m, rx_name, rx_lat, rx_lon, rx_antenna_height_m,
-                    freq_mhz, params_json, result_json, tx_antenna_id, rx_antenna_id, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    freq_mhz, params_json, result_json, tx_antenna_id, rx_antenna_id, owner_id, is_public, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     data["name"].strip(),
@@ -710,6 +849,8 @@ class Database:
                     json.dumps(data["result"], ensure_ascii=False),
                     data.get("tx_antenna_id"),
                     data.get("rx_antenna_id"),
+                    data.get("owner_id"),
+                    1 if data.get("is_public") else 0,
                     now,
                     now,
                 ),
@@ -731,7 +872,7 @@ class Database:
                     name=?, description=?, tx_site_id=?, rx_site_id=?, tx_name=?,
                     tx_lat=?, tx_lon=?, tx_antenna_height_m=?, rx_name=?, rx_lat=?,
                     rx_lon=?, rx_antenna_height_m=?, freq_mhz=?, params_json=?,
-                    result_json=?, tx_antenna_id=?, rx_antenna_id=?, updated_at=?
+                    result_json=?, tx_antenna_id=?, rx_antenna_id=?, is_public=?, updated_at=?
                 WHERE id=?
                 """,
                 (
@@ -752,6 +893,7 @@ class Database:
                     json.dumps(data.get("result", existing["result"]), ensure_ascii=False),
                     data.get("tx_antenna_id", existing.get("tx_antenna_id")),
                     data.get("rx_antenna_id", existing.get("rx_antenna_id")),
+                    int(bool(existing["is_public"] if "is_public" not in data or data["is_public"] is None else data["is_public"])),
                     now,
                     link_id,
                 ),
@@ -777,6 +919,7 @@ class Database:
             "east": d["east"],
             "west": d["west"],
         }
+        d["is_public"] = bool(d.get("is_public", 0))
         return d
 
     def list_coverages(
@@ -819,9 +962,9 @@ class Database:
                     north, south, east, west,
                     weak_area_km2, strong_area_km2, total_area_km2,
                     overlay_relpath, grid_relpath, kmz_relpath,
-                    antenna_id, tilt_deg,
+                    antenna_id, tilt_deg, owner_id, is_public,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     data["name"].strip(),
@@ -850,6 +993,8 @@ class Database:
                     str(data["kmz_relpath"]),
                     data.get("antenna_id"),
                     float(data.get("tilt_deg", 0.0)),
+                    data.get("owner_id"),
+                    1 if data.get("is_public") else 0,
                     now,
                     now,
                 ),
@@ -867,17 +1012,24 @@ class Database:
             raise ValueError("caminho fora da pasta de coberturas")
         return candidate
 
-    def patch_coverage(self, coverage_id: int, name: str | None = None, description: str | None = None) -> dict[str, Any] | None:
+    def patch_coverage(
+        self,
+        coverage_id: int,
+        name: str | None = None,
+        description: str | None = None,
+        is_public: bool | None = None,
+    ) -> dict[str, Any] | None:
         existing = self.get_coverage(coverage_id)
         if not existing:
             return None
         new_name = name.strip() if name is not None else existing["name"]
         new_desc = description.strip() if description is not None else existing["description"]
+        new_pub = int(existing["is_public"]) if is_public is None else int(bool(is_public))
         now = _now_iso()
         with self._connect() as conn:
             cur = conn.execute(
-                "UPDATE coverages SET name = ?, description = ?, updated_at = ? WHERE id = ?",
-                (new_name, new_desc, now, coverage_id),
+                "UPDATE coverages SET name = ?, description = ?, is_public = ?, updated_at = ? WHERE id = ?",
+                (new_name, new_desc, new_pub, now, coverage_id),
             )
             conn.commit()
             if cur.rowcount <= 0:
@@ -975,6 +1127,7 @@ class Database:
             "east": d["east"],
             "west": d["west"],
         }
+        d["is_public"] = bool(d.get("is_public", 0))
         return d
 
     def list_combined_coverages(self) -> list[dict[str, Any]]:
@@ -998,8 +1151,8 @@ class Database:
                     area_weak_km2, area_strong_km2, area_total_km2,
                     area_overlap_2plus_km2, individual_max_total_km2, gain_km2,
                     warnings_json, weak_color, strong_color, opacity,
-                    grid_relpath, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    grid_relpath, owner_id, is_public, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     data["name"].strip(),
@@ -1021,6 +1174,8 @@ class Database:
                     str(data.get("strong_color", "#00ff00")),
                     float(data.get("opacity", 0.55)),
                     str(data["grid_relpath"]),
+                    data.get("owner_id"),
+                    1 if data.get("is_public") else 0,
                     now,
                 ),
             )
@@ -1042,16 +1197,18 @@ class Database:
         combined_id: int,
         name: str | None = None,
         mode: str | None = None,
+        is_public: bool | None = None,
     ) -> dict[str, Any] | None:
         existing = self.get_combined_coverage(combined_id)
         if not existing:
             return None
         new_name = name.strip() if name is not None else existing["name"]
         new_mode = mode if mode is not None else existing["mode"]
+        new_pub = int(existing["is_public"]) if is_public is None else int(bool(is_public))
         with self._connect() as conn:
             cur = conn.execute(
-                "UPDATE combined_coverages SET name = ?, mode = ? WHERE id = ?",
-                (new_name, new_mode, combined_id),
+                "UPDATE combined_coverages SET name = ?, mode = ?, is_public = ? WHERE id = ?",
+                (new_name, new_mode, new_pub, combined_id),
             )
             conn.commit()
             if cur.rowcount <= 0:
@@ -1074,7 +1231,7 @@ class Database:
                     area_weak_km2 = ?, area_strong_km2 = ?, area_total_km2 = ?,
                     area_overlap_2plus_km2 = ?, individual_max_total_km2 = ?, gain_km2 = ?,
                     warnings_json = ?, weak_color = ?, strong_color = ?, opacity = ?,
-                    grid_relpath = ?
+                    grid_relpath = ?, is_public = ?
                 WHERE id = ?
                 """,
                 (
@@ -1097,6 +1254,7 @@ class Database:
                     str(data.get("strong_color", existing["strong_color"])),
                     float(data.get("opacity", existing["opacity"])),
                     str(data["grid_relpath"]),
+                    int(bool(existing["is_public"] if "is_public" not in data or data["is_public"] is None else data["is_public"])),
                     combined_id,
                 ),
             )
@@ -1153,8 +1311,8 @@ class Database:
                     name, description, source_format, nominal_gain_dbi,
                     h_atten_json, v_atten_json,
                     hpbw_h_deg, hpbw_v_deg, front_to_back_db, max_atten_db,
-                    warnings_json, original_filename, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    warnings_json, original_filename, owner_id, is_public, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     data["name"].strip(),
@@ -1169,6 +1327,8 @@ class Database:
                     float(data["max_atten_db"]),
                     json.dumps(data.get("warnings", []), ensure_ascii=False),
                     str(data.get("original_filename", "")),
+                    data.get("owner_id"),
+                    1 if data.get("is_public") else 0,
                     now,
                 ),
             )
@@ -1192,10 +1352,15 @@ class Database:
             if "nominal_gain_dbi" in patch and patch["nominal_gain_dbi"] is not None
             else existing["nominal_gain_dbi"]
         )
+        is_public = (
+            int(bool(patch["is_public"]))
+            if "is_public" in patch and patch["is_public"] is not None
+            else int(existing["is_public"])
+        )
         with self._connect() as conn:
             conn.execute(
-                "UPDATE antennas SET name = ?, description = ?, nominal_gain_dbi = ? WHERE id = ?",
-                (name, description, nominal_gain_dbi, antenna_id),
+                "UPDATE antennas SET name = ?, description = ?, nominal_gain_dbi = ?, is_public = ? WHERE id = ?",
+                (name, description, nominal_gain_dbi, is_public, antenna_id),
             )
             conn.commit()
             row = conn.execute("SELECT * FROM antennas WHERE id = ?", (antenna_id,)).fetchone()
@@ -1449,6 +1614,8 @@ class Database:
         self,
         source_id: str,
         operations: list[dict[str, Any]],
+        *,
+        owner_id: int | None = None,
     ) -> dict[str, int]:
         """Aplica operações planejadas em transação única BEGIN IMMEDIATE sem I/O externo (R3)."""
         now = _now_iso()
@@ -1463,8 +1630,8 @@ class Database:
                         cur = conn.execute(
                             """
                             INSERT INTO sites (
-                                name, lat, lon, elevation_m, group_name, description, zoom, is_home, created_at, updated_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, 15, 0, ?, ?)
+                                name, lat, lon, elevation_m, group_name, description, zoom, is_home, owner_id, is_public, created_at, updated_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, 15, 0, ?, 0, ?, ?)
                             """,
                             (
                                 op["name"],
@@ -1473,6 +1640,7 @@ class Database:
                                 op["elevation_m"],
                                 op["group_name"],
                                 op["description"],
+                                owner_id,
                                 now,
                                 now,
                             ),
@@ -1596,3 +1764,357 @@ class Database:
             except Exception:
                 conn.execute("ROLLBACK")
                 raise
+
+    # ------------------------------------------------------------ A3: Invariante is_public
+    def find_public_combined_referencing_coverage(self, coverage_id: int) -> list[int]:
+        """Retorna IDs ordenados de combined_coverages públicas que referenciam coverage_id (A3)."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, coverage_ids_json FROM combined_coverages WHERE is_public = 1 ORDER BY id ASC"
+            ).fetchall()
+        out: list[int] = []
+        target = int(coverage_id)
+        for r in rows:
+            try:
+                ids = [int(x) for x in json.loads(r["coverage_ids_json"] or "[]")]
+            except (ValueError, TypeError):
+                ids = []
+            if target in ids:
+                out.append(int(r["id"]))
+        return out
+
+    # ------------------------------------------------------------ Fase 3: Users, Sessions, Reset, Audit
+    @staticmethod
+    def _row_to_user(row: sqlite3.Row) -> dict[str, Any]:
+        return dict(row)
+
+    def count_users(self) -> int:
+        with self._connect() as conn:
+            row = conn.execute("SELECT COUNT(*) AS n FROM users").fetchone()
+        return int(row["n"]) if row else 0
+
+    def count_active_admins(self) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND status = 'active'"
+            ).fetchone()
+        return int(row["n"]) if row else 0
+
+    def get_user_by_id(self, user_id: int) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
+        return self._row_to_user(row) if row else None
+
+    def get_user_by_username(self, username: str) -> dict[str, Any] | None:
+        norm = (username or "").strip().lower()
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM users WHERE username = ? COLLATE NOCASE", (norm,)).fetchone()
+        return self._row_to_user(row) if row else None
+
+    def list_users(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM users ORDER BY id ASC").fetchall()
+        return [self._row_to_user(r) for r in rows]
+
+    def bootstrap_admin(
+        self,
+        *,
+        username: str,
+        password_hash: str,
+        display_name: str = "",
+        email: str = "",
+    ) -> dict[str, Any]:
+        """Cria o 1º admin e migra owner_id IS NULL dentro de BEGIN IMMEDIATE (evita race — M9-2)."""
+        now = _now_iso()
+        norm = username.strip().lower()
+        with self._connect() as conn:
+            conn.isolation_level = None
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                cnt = int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+                if cnt > 0:
+                    raise BootstrapAlreadyDoneError("Já existe administrador cadastrado.")
+                cur = conn.execute(
+                    """
+                    INSERT INTO users (
+                        username, email, display_name, password_hash, role, status,
+                        created_at, approved_at
+                    ) VALUES (?, ?, ?, ?, 'admin', 'active', ?, ?)
+                    """,
+                    (norm, email.strip(), display_name.strip() or norm, password_hash, now, now),
+                )
+                admin_id = int(cur.lastrowid)
+                self._migrate_null_owners_in_conn(conn, admin_id)
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (admin_id,)).fetchone()
+        return self._row_to_user(row)
+
+    def create_user(
+        self,
+        *,
+        username: str,
+        password_hash: str,
+        display_name: str = "",
+        email: str = "",
+        role: str = "user",
+        status: str = "pending",
+    ) -> dict[str, Any]:
+        now = _now_iso()
+        norm = username.strip().lower()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO users (
+                    username, email, display_name, password_hash, role, status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (norm, email.strip(), display_name.strip() or norm, password_hash, role, status, now),
+            )
+            uid = int(cur.lastrowid)
+            conn.commit()
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+        return self._row_to_user(row)
+
+    def update_user_status(
+        self,
+        user_id: int,
+        status: str,
+        *,
+        approved_by: int | None = None,
+    ) -> dict[str, Any] | None:
+        now = _now_iso()
+        with self._connect() as conn:
+            if status == "active" and approved_by is not None:
+                cur = conn.execute(
+                    "UPDATE users SET status = ?, approved_at = COALESCE(approved_at, ?), approved_by = COALESCE(approved_by, ?) WHERE id = ?",
+                    (status, now, approved_by, int(user_id)),
+                )
+            else:
+                cur = conn.execute("UPDATE users SET status = ? WHERE id = ?", (status, int(user_id)))
+            conn.commit()
+            if cur.rowcount <= 0:
+                return None
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
+        return self._row_to_user(row) if row else None
+
+    def update_user_role(self, user_id: int, role: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            cur = conn.execute("UPDATE users SET role = ? WHERE id = ?", (role, int(user_id)))
+            conn.commit()
+            if cur.rowcount <= 0:
+                return None
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
+        return self._row_to_user(row) if row else None
+
+    def update_user_password(self, user_id: int, new_password_hash: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE users SET password_hash = ? WHERE id = ?",
+                (new_password_hash, int(user_id)),
+            )
+            conn.commit()
+        return cur.rowcount > 0
+
+    def update_user_last_login(self, user_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute("UPDATE users SET last_login_at = ? WHERE id = ?", (_now_iso(), int(user_id)))
+            conn.commit()
+
+    def set_user_home_site(self, user_id: int, site_id: int | None) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE users SET home_site_id = ? WHERE id = ?",
+                (None if site_id is None else int(site_id), int(user_id)),
+            )
+            conn.commit()
+        return cur.rowcount > 0
+
+    def get_admin_home_site_id(self) -> int | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT home_site_id FROM users WHERE role = 'admin' AND status = 'active' AND home_site_id IS NOT NULL ORDER BY id ASC LIMIT 1"
+            ).fetchone()
+        return int(row["home_site_id"]) if row and row["home_site_id"] is not None else None
+
+    # ---- sessions
+    def create_session(
+        self,
+        *,
+        user_id: int,
+        token_hash: str,
+        csrf_token: str,
+        expires_at: str,
+        ip: str = "",
+        user_agent: str = "",
+    ) -> dict[str, Any]:
+        now = _now_iso()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO sessions (user_id, token_hash, csrf_token, created_at, expires_at, last_seen_at, ip, user_agent)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (int(user_id), token_hash, csrf_token, now, expires_at, now, ip[:128], user_agent[:256]),
+            )
+            sid = int(cur.lastrowid)
+            conn.commit()
+            row = conn.execute("SELECT * FROM sessions WHERE id = ?", (sid,)).fetchone()
+        return dict(row)
+
+    def get_session_with_user(self, token_hash: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        with self._connect() as conn:
+            s_row = conn.execute("SELECT * FROM sessions WHERE token_hash = ?", (token_hash,)).fetchone()
+            if s_row is None:
+                return None
+            u_row = conn.execute("SELECT * FROM users WHERE id = ?", (int(s_row["user_id"]),)).fetchone()
+            if u_row is None:
+                return None
+        return dict(s_row), self._row_to_user(u_row)
+
+    def touch_session(self, session_id: int, now_iso: str | None = None) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE sessions SET last_seen_at = ? WHERE id = ?",
+                (now_iso or _now_iso(), int(session_id)),
+            )
+            conn.commit()
+
+    def delete_session_by_hash(self, token_hash: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
+            conn.commit()
+        return cur.rowcount > 0
+
+    def delete_user_sessions(self, user_id: int, *, except_session_id: int | None = None) -> int:
+        with self._connect() as conn:
+            if except_session_id is not None:
+                cur = conn.execute(
+                    "DELETE FROM sessions WHERE user_id = ? AND id != ?",
+                    (int(user_id), int(except_session_id)),
+                )
+            else:
+                cur = conn.execute("DELETE FROM sessions WHERE user_id = ?", (int(user_id),))
+            conn.commit()
+        return int(cur.rowcount)
+
+    # ---- password_reset_codes
+    def create_reset_code(
+        self,
+        *,
+        user_id: int,
+        code_hash: str,
+        expires_at: str,
+        created_by: int | None,
+    ) -> dict[str, Any]:
+        now = _now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE password_reset_codes SET used_at = ? WHERE user_id = ? AND used_at IS NULL",
+                (now, int(user_id)),
+            )
+            cur = conn.execute(
+                """
+                INSERT INTO password_reset_codes (user_id, code_hash, created_at, expires_at, used_at, created_by)
+                VALUES (?, ?, ?, ?, NULL, ?)
+                """,
+                (int(user_id), code_hash, now, expires_at, created_by),
+            )
+            rid = int(cur.lastrowid)
+            conn.commit()
+            row = conn.execute("SELECT * FROM password_reset_codes WHERE id = ?", (rid,)).fetchone()
+        return dict(row)
+
+    def consume_reset_code_and_set_password(
+        self,
+        *,
+        user_id: int,
+        code_hash: str,
+        new_password_hash: str,
+        now_iso: str | None = None,
+    ) -> bool:
+        """Consumo único atômico do código de reset + troca de senha + revogação de sessões (M9-2)."""
+        now = now_iso or _now_iso()
+        with self._connect() as conn:
+            conn.isolation_level = None
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute(
+                    "SELECT id FROM password_reset_codes WHERE user_id = ? AND code_hash = ? AND used_at IS NULL AND expires_at > ?",
+                    (int(user_id), code_hash, now),
+                ).fetchone()
+                if row is None:
+                    conn.execute("ROLLBACK")
+                    return False
+                cur = conn.execute(
+                    "UPDATE password_reset_codes SET used_at = ? WHERE id = ? AND used_at IS NULL",
+                    (now, int(row["id"])),
+                )
+                if cur.rowcount != 1:
+                    conn.execute("ROLLBACK")
+                    return False
+                conn.execute(
+                    "UPDATE users SET password_hash = ? WHERE id = ?",
+                    (new_password_hash, int(user_id)),
+                )
+                conn.execute("DELETE FROM sessions WHERE user_id = ?", (int(user_id),))
+                conn.execute("COMMIT")
+                return True
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+
+    # ---- audit_log
+    def add_audit(
+        self,
+        *,
+        actor_user_id: int | None,
+        action: str,
+        target_type: str = "",
+        target_id: str | int = "",
+        detail: dict[str, Any] | None = None,
+        ip: str = "",
+    ) -> int:
+        now = _now_iso()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO audit_log (created_at, actor_user_id, action, target_type, target_id, detail_json, ip)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    now,
+                    actor_user_id,
+                    action,
+                    target_type,
+                    str(target_id),
+                    json.dumps(detail or {}, ensure_ascii=False),
+                    ip[:128],
+                ),
+            )
+            aid = int(cur.lastrowid)
+            conn.commit()
+        return aid
+
+    def list_audit(self, *, limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
+        lim = max(1, min(500, int(limit)))
+        off = max(0, int(offset))
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT a.*, u.username AS actor_username
+                FROM audit_log a
+                LEFT JOIN users u ON u.id = a.actor_user_id
+                ORDER BY a.id DESC
+                LIMIT ? OFFSET ?
+                """,
+                (lim, off),
+            ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["detail"] = json.loads(d.pop("detail_json") or "{}")
+            out.append(d)
+        return out

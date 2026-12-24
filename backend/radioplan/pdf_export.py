@@ -133,18 +133,40 @@ def _embed_pil_image(pdf: FPDF, img: Image.Image, max_w_mm: float = 186.0, max_h
 
 
 def _draw_kv_table(pdf: FPDF, title: str, rows: list[tuple[str, str]]) -> None:
+    """Tabela chave/valor com multi_cell sincronizado nas 2 colunas e quebra de página segura (M9-4 / A7)."""
     pdf.set_font("DejaVu", "B", 10)
     pdf.set_text_color(15, 23, 42)
+    if pdf.get_y() + 14.0 > pdf.page_break_trigger:
+        pdf.add_page()
     pdf.cell(0, 6.5, title, new_x="LMARGIN", new_y="NEXT")
-    pdf.set_font("DejaVu", "", 8.5)
-    col_w1, col_w2 = 62.0, 124.0
+    col_w1, col_w2 = 76.0, 110.0
+    pad_x, pad_y, line_h = 1.6, 1.2, 4.4
     fill = False
+    pdf.set_draw_color(148, 163, 184)
+    pdf.set_line_width(0.2)
     for k, v in rows:
-        pdf.set_fill_color(248, 250, 252) if fill else pdf.set_fill_color(255, 255, 255)
+        k_txt = str(k)
+        v_txt = str(v)
         pdf.set_font("DejaVu", "B", 8.2)
-        pdf.cell(col_w1, 6, f" {k}", border=1, fill=True)
+        lines1 = pdf.multi_cell(col_w1 - 2 * pad_x, line_h, k_txt, dry_run=True, output="LINES") or [""]
         pdf.set_font("DejaVu", "", 8.2)
-        pdf.cell(col_w2, 6, f" {v}", border=1, fill=True, new_x="LMARGIN", new_y="NEXT")
+        lines2 = pdf.multi_cell(col_w2 - 2 * pad_x, line_h, v_txt, dry_run=True, output="LINES") or [""]
+        row_h = max(6.0, max(len(lines1), len(lines2)) * line_h + 2 * pad_y)
+        if pdf.get_y() + row_h > pdf.page_break_trigger:
+            pdf.add_page()
+        x0 = pdf.l_margin
+        y0 = pdf.get_y()
+        pdf.set_fill_color(248, 250, 252) if fill else pdf.set_fill_color(255, 255, 255)
+        pdf.rect(x0, y0, col_w1, row_h, style="DF")
+        pdf.rect(x0 + col_w1, y0, col_w2, row_h, style="DF")
+        pdf.set_text_color(15, 23, 42)
+        pdf.set_font("DejaVu", "B", 8.2)
+        pdf.set_xy(x0 + pad_x, y0 + pad_y)
+        pdf.multi_cell(col_w1 - 2 * pad_x, line_h, k_txt, border=0, fill=False)
+        pdf.set_font("DejaVu", "", 8.2)
+        pdf.set_xy(x0 + col_w1 + pad_x, y0 + pad_y)
+        pdf.multi_cell(col_w2 - 2 * pad_x, line_h, v_txt, border=0, fill=False)
+        pdf.set_xy(x0, y0 + row_h)
         fill = not fill
     pdf.ln(3)
 

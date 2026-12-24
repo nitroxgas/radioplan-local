@@ -1,0 +1,39 @@
+=== Marco 9 — Checks de Integridade ===
+HEAD: 821eb05
+
+--- git status --short ---
+ M backend/radioplan/api.py
+ M backend/radioplan/coverage.py
+ M backend/radioplan/db.py
+ M backend/radioplan/meshmonitor.py
+ M backend/radioplan/pdf_export.py
+?? DECISAO_MARCO9.md
+?? backend/radioplan/auth.py
+?? backend/radioplan/cli.py
+?? tests/test_marco9_offline.py
+?? verificacao/m9_checks.txt
+?? verificacao/m9_pdf_check.txt
+?? verificacao/m9_pytest_offline.txt
+
+--- git diff --stat ---
+ backend/radioplan/api.py         | 1023 ++++++++++++++++++++++++++++++++------
+ backend/radioplan/coverage.py    |   19 +-
+ backend/radioplan/db.py          |  578 +++++++++++++++++++--
+ backend/radioplan/meshmonitor.py |    9 +-
+ backend/radioplan/pdf_export.py  |   30 +-
+ 5 files changed, 1465 insertions(+), 194 deletions(-)
+
+--- Arquivos protegidos (devem estar sem diff) ---
+protected_files_modified=0
+
+--- start.bat CRLF check ---
+start.bat: 65/65 CRLF
+
+--- dist/ check ---
+dist_dirs=0
+
+--- Binarios em verificacao/ (.png/.pdf) ---
+verificacao_binaries=0
+
+--- /tmp/m9_pdf_check removido ---
+tmp_cleaned=yes

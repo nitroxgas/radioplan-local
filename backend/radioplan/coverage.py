@@ -449,6 +449,7 @@ class CoverageJob:
     message: str = "na fila"
     coverage_id: int | None = None
     error: str | None = None
+    owner_id: int | None = None
     cancel_event: threading.Event = field(default_factory=threading.Event)
 
     def to_dict(self) -> dict[str, Any]:
@@ -495,23 +496,29 @@ class JobManager:
             self._executor = ProcessPoolExecutor(max_workers=self.max_workers, mp_context=ctx)
         return self._executor
 
-    def submit(self, request: dict[str, Any]) -> CoverageJob:
+    def submit(self, request: dict[str, Any], *, owner_id: int | None = None) -> CoverageJob:
         job_id = uuid.uuid4().hex[:12]
-        job = CoverageJob(job_id=job_id, request=dict(request))
+        job = CoverageJob(job_id=job_id, request=dict(request), owner_id=owner_id)
         with self._lock:
             self._jobs[job_id] = job
         self._queue.put(job_id)
         return job
 
-    def get(self, job_id: str) -> dict[str, Any] | None:
-        with self._lock:
-            job = self._jobs.get(job_id)
-            return job.to_dict() if job else None
-
-    def cancel(self, job_id: str) -> dict[str, Any] | None:
+    def get(self, job_id: str, *, viewer_id: int | None = None, is_admin: bool = True) -> dict[str, Any] | None:
         with self._lock:
             job = self._jobs.get(job_id)
             if job is None:
+                return None
+            if not is_admin and (viewer_id is None or job.owner_id != viewer_id):
+                return None
+            return job.to_dict()
+
+    def cancel(self, job_id: str, *, viewer_id: int | None = None, is_admin: bool = True) -> dict[str, Any] | None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return None
+            if not is_admin and (viewer_id is None or job.owner_id != viewer_id):
                 return None
             if job.status in ("completed", "failed", "cancelled"):
                 return job.to_dict()
@@ -735,6 +742,8 @@ class JobManager:
                 "overlay_relpath": f"{folder_name}/overlay.png",
                 "grid_relpath": f"{folder_name}/grid.npz",
                 "kmz_relpath": f"{folder_name}/export.kmz",
+                "owner_id": job.owner_id,
+                "is_public": bool(req.get("is_public", False)),
             }
             replace_id = req.get("replace_coverage_id")
             if replace_id is not None:

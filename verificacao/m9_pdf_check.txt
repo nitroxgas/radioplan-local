@@ -1,0 +1,11 @@
+=== Marco 9 — Verificação PDF Combinado (_draw_kv_table / A7) ===
+PDF size: 40030 bytes
+pdftoppm pages @ 150 DPI: [('page-1.png', (1241, 1754))]
+pdftotext -enc UTF-8 contains 'População Coberta (sem dupla contagem)': True
+pdftotext -enc UTF-8 contains 'Forte:': True
+Question-mark (?) count: 0
+BBox label max xMax: 229.62 pt (y=547.89..557.44)
+BBox 'Forte:' xMin:  251.15 pt (y=547.89..557.44)
+Horizontal gap between columns: 21.53 pt (NO OVERLAP)
+Rasterized PNG clean text-free pixel columns between label and value: 41 px
+STATUS: PASS
