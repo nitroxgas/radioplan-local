@@ -167,3 +167,41 @@ export interface HealthData {
 
 export type BaseMapId = "osm" | "topo" | "satellite" | "gray";
 export type ActiveTab = "sites" | "links" | "coverage";
+
+export type CombinedCoverageMode = "best_signal" | "overlap";
+
+export interface CombinedCoverageSource {
+  id: number;
+  name: string;
+  site_name: string;
+  lat: number;
+  lon: number;
+  freq_mhz: number;
+  max_range_km: number;
+  total_area_km2: number;
+}
+
+export interface CombinedCoverageRecord {
+  id: number;
+  name: string;
+  mode: CombinedCoverageMode;
+  coverage_ids: number[];
+  sources: CombinedCoverageSource[];
+  north: number;
+  south: number;
+  east: number;
+  west: number;
+  bounds: { north: number; south: number; east: number; west: number };
+  area_weak_km2: number;
+  area_strong_km2: number;
+  area_total_km2: number;
+  area_overlap_2plus_km2: number;
+  individual_max_total_km2: number;
+  gain_km2: number;
+  warnings: string[];
+  weak_color: string;
+  strong_color: string;
+  opacity: number;
+  grid_relpath: string;
+  created_at: string;
+}

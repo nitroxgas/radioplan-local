@@ -36,6 +36,29 @@ export function formatNum(value: number, decimals = 2): string {
   return Number(value.toFixed(decimals)).toString();
 }
 
+/** Formatação adaptativa de potência em Watts apenas para exibição (NB6).
+ * >= 0.001 W em decimal limpo; < 0.001 W em notação científica (nunca "0" para positivo).
+ */
+export function formatWatts(watts: number): string {
+  if (!Number.isFinite(watts) || watts <= 0) return "";
+  if (watts >= 0.001) {
+    return Number(watts.toFixed(4)).toString();
+  }
+  return watts.toExponential(2);
+}
+
+export const JOB_STATUS_LABELS: Record<string, string> = {
+  queued: "Na fila",
+  running: "Calculando",
+  completed: "Concluída",
+  cancelled: "Cancelada",
+  failed: "Falhou",
+};
+
+export function formatJobStatus(status: string): string {
+  return JOB_STATUS_LABELS[status] ?? status;
+}
+
 export function fadeMarginColor(marginDb: number): string {
   if (marginDb >= 10) return "#22c55e";
   if (marginDb >= 0) return "#eab308";

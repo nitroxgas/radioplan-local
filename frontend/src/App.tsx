@@ -13,6 +13,8 @@ import { api } from "./lib/api";
 import type {
   ActiveTab,
   BaseMapId,
+  CombinedCoverageMode,
+  CombinedCoverageRecord,
   CoverageRecord,
   CoverageSample,
   HealthData,
@@ -38,6 +40,7 @@ export function App() {
   const [presets, setPresets] = useState<PresetRecord[]>([]);
   const [savedLinks, setSavedLinks] = useState<LinkRecord[]>([]);
   const [coverages, setCoverages] = useState<CoverageRecord[]>([]);
+  const [combinedList, setCombinedList] = useState<CombinedCoverageRecord[]>([]);
 
   const [globalQuery, setGlobalQuery] = useState("");
   const [selectedSiteId, setSelectedSiteId] = useState<number | null>(null);
@@ -55,7 +58,10 @@ export function App() {
   const [hoverProfilePoint, setHoverProfilePoint] = useState<ProfilePoint | null>(null);
   const [externalLinkSeed, setExternalLinkSeed] = useState<ExternalLinkSeed | null>(null);
 
+  const [covSubTab, setCovSubTab] = useState<"individual" | "combine">("individual");
   const [activeCoverage, setActiveCoverage] = useState<CoverageRecord | null>(null);
+  const [activeCombined, setActiveCombined] = useState<CombinedCoverageRecord | null>(null);
+  const [combinedMode, setCombinedMode] = useState<CombinedCoverageMode>("best_signal");
   const [covOpacity, setCovOpacity] = useState(0.55);
   const [showWeak, setShowWeak] = useState(true);
   const [showStrong, setShowStrong] = useState(true);
@@ -70,6 +76,11 @@ export function App() {
   const [printReport, setPrintReport] = useState<{
     cov: CoverageRecord;
     coords: ParsedCoords | null;
+    snapshotUrl: string | null;
+  } | null>(null);
+  const [printCombined, setPrintCombined] = useState<{
+    comb: CombinedCoverageRecord;
+    mode: CombinedCoverageMode;
     snapshotUrl: string | null;
   } | null>(null);
 
@@ -89,21 +100,27 @@ export function App() {
     setCoverages(await api.listCoverages());
   }, []);
 
+  const refreshCombined = useCallback(async () => {
+    setCombinedList(await api.listCombinedCoverages());
+  }, []);
+
   useEffect(() => {
     void (async () => {
       try {
-        const [h, s, p, l, c] = await Promise.all([
+        const [h, s, p, l, c, cc] = await Promise.all([
           api.health(),
           api.listSites(),
           api.listPresets(),
           api.listLinks(),
           api.listCoverages(),
+          api.listCombinedCoverages(),
         ]);
         setHealth(h);
         setSites(s);
         setPresets(p);
         setSavedLinks(l);
         setCoverages(c);
+        setCombinedList(cc);
       } catch {
         // backend indisponível
       }
@@ -116,11 +133,20 @@ export function App() {
     return sites.filter((s) => s.name.toLowerCase().includes(q) || s.group_name.toLowerCase().includes(q)).slice(0, 6);
   }, [globalQuery, sites]);
 
+  const overlayBounds = useMemo(() => {
+    if (covSubTab === "combine" && activeCombined) return activeCombined.bounds;
+    if (activeCoverage) return activeCoverage.bounds;
+    return null;
+  }, [covSubTab, activeCombined, activeCoverage]);
+
   const coverageOverlayUrl = useMemo(() => {
+    if (covSubTab === "combine" && activeCombined) {
+      return `/api/coverages/combined/${activeCombined.id}/overlay.png?mode=${combinedMode}&show_weak=${showWeak}&show_strong=${showStrong}&v=${overlayVersion}`;
+    }
     if (!activeCoverage) return null;
     // Cache-busting explícito ao trocar cobertura ou toggles Fraco/Forte (F6)
     return `/api/coverages/${activeCoverage.id}/overlay.png?show_weak=${showWeak}&show_strong=${showStrong}&v=${overlayVersion}`;
-  }, [activeCoverage, showWeak, showStrong, overlayVersion]);
+  }, [covSubTab, activeCombined, combinedMode, activeCoverage, showWeak, showStrong, overlayVersion]);
 
   function handleGoHome() {
     const home = sites.find((s) => s.is_home) ?? sites[0];
@@ -170,7 +196,15 @@ export function App() {
     } catch {
       coords = null;
     }
+    setPrintCombined(null);
     setPrintReport({ cov, coords, snapshotUrl });
+    window.setTimeout(() => window.print(), 200);
+  }
+
+  function handlePrintCombined(comb: CombinedCoverageRecord, mode: CombinedCoverageMode) {
+    const snapshotUrl = mapRef.current?.captureSnapshot() ?? null;
+    setPrintReport(null);
+    setPrintCombined({ comb, mode, snapshotUrl });
     window.setTimeout(() => window.print(), 200);
   }
 
@@ -331,16 +365,36 @@ export function App() {
                   presets={presets}
                   coverages={coverages}
                   activeCoverage={activeCoverage}
+                  combinedList={combinedList}
+                  activeCombined={activeCombined}
+                  combinedMode={combinedMode}
+                  subTab={covSubTab}
                   opacity={covOpacity}
                   showWeak={showWeak}
                   showStrong={showStrong}
                   pickMode={pickMode}
                   lastSample={lastSample}
+                  onSubTabChange={(t) => {
+                    setCovSubTab(t);
+                    setOverlayVersion((v) => v + 1);
+                  }}
                   onSelectCoverage={(cov) => {
                     setActiveCoverage(cov);
                     setLastSample(null);
                     setOverlayVersion((v) => v + 1);
                     if (cov) mapRef.current?.flyTo(cov.lat, cov.lon, 11);
+                  }}
+                  onSelectCombined={(comb) => {
+                    setActiveCombined(comb);
+                    if (comb) {
+                      setCombinedMode(comb.mode);
+                      mapRef.current?.fitBounds(comb.bounds);
+                    }
+                    setOverlayVersion((v) => v + 1);
+                  }}
+                  onCombinedModeChange={(m) => {
+                    setCombinedMode(m);
+                    setOverlayVersion((v) => v + 1);
                   }}
                   onOpacityChange={setCovOpacity}
                   onToggleWeak={(v) => {
@@ -355,6 +409,7 @@ export function App() {
                     setPickMode((m) => (m === "sample-coverage" ? "none" : "sample-coverage"))
                   }
                   onRefreshCoverages={refreshCoverages}
+                  onRefreshCombined={refreshCombined}
                   onOpenLinkToPoint={(cov, lat, lon) => {
                     setExternalLinkSeed({
                       txSiteId: cov.site_id,
@@ -370,6 +425,7 @@ export function App() {
                     setActiveTab("links");
                   }}
                   onPrintReport={(cov) => void handlePrintReport(cov)}
+                  onPrintCombined={(comb, mode) => handlePrintCombined(comb, mode)}
                 />
               )}
             </div>
@@ -385,9 +441,10 @@ export function App() {
             savedLinks={savedLinks}
             activeLink={activeLinkLine}
             hoverProfilePoint={hoverProfilePoint}
-            activeCoverage={activeCoverage}
+            overlayBounds={overlayBounds}
             coverageOverlayUrl={coverageOverlayUrl}
             coverageOpacity={covOpacity}
+            highlightedTxSites={covSubTab === "combine" && activeCombined ? activeCombined.sources : undefined}
             pickMode={pickMode}
             onMapClick={(lat, lon) => void handleMapClick(lat, lon)}
             onSiteClick={(s) => {
@@ -434,6 +491,40 @@ export function App() {
             <div><b>Área Fraco:</b> {printReport.cov.weak_area_km2.toFixed(2)} km²</div>
             <div><b>Área Forte:</b> {printReport.cov.strong_area_km2.toFixed(2)} km²</div>
             <div><b>Área Total:</b> {printReport.cov.total_area_km2.toFixed(2)} km²</div>
+          </div>
+        </section>
+      )}
+
+      {printCombined && (
+        <section className="print-only p-6 text-slate-900">
+          <h1 className="text-xl font-bold">RadioPlan Local — Relatório de Cobertura Combinada</h1>
+          <p className="text-sm text-slate-600">
+            {printCombined.comb.name} — Modo: {printCombined.mode === "overlap" ? "Redundância (Sobreposição)" : "Melhor Sinal (Fraco/Forte)"}
+          </p>
+          {printCombined.snapshotUrl && (
+            <img
+              src={printCombined.snapshotUrl}
+              alt="Mapa de cobertura combinada"
+              className="my-4 max-h-[420px] w-full rounded border border-slate-300 object-contain"
+            />
+          )}
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            <div><b>Estações incluídas:</b> {printCombined.comb.sources.length}</div>
+            <div><b>Área Total:</b> {printCombined.comb.area_total_km2.toFixed(2)} km²</div>
+            <div><b>Área Forte:</b> {printCombined.comb.area_strong_km2.toFixed(2)} km²</div>
+            <div><b>Área Fraco:</b> {printCombined.comb.area_weak_km2.toFixed(2)} km²</div>
+            <div><b>Sobreposição ≥2 est.:</b> {printCombined.comb.area_overlap_2plus_km2.toFixed(2)} km²</div>
+            <div><b>Ganho vs maior indiv.:</b> +{printCombined.comb.gain_km2.toFixed(2)} km²</div>
+          </div>
+          <div className="mt-3 text-xs">
+            <b>Estações participantes:</b>
+            <ul className="mt-1 list-disc pl-5">
+              {printCombined.comb.sources.map((s) => (
+                <li key={s.id}>
+                  {s.site_name || s.name} ({s.freq_mhz} MHz) — {s.lat.toFixed(5)}, {s.lon.toFixed(5)}
+                </li>
+              ))}
+            </ul>
           </div>
         </section>
       )}

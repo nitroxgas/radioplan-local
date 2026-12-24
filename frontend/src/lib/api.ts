@@ -1,4 +1,6 @@
 import type {
+  CombinedCoverageMode,
+  CombinedCoverageRecord,
   CoverageJobStatus,
   CoverageRecord,
   CoverageSample,
@@ -141,7 +143,37 @@ export const api = {
   cancelCoverageJob: (jobId: string) =>
     reqJson<CoverageJobStatus>(`/api/coverages/jobs/${jobId}/cancel`, { method: "POST" }),
 
-  listCoverages: () => reqJson<CoverageRecord[]>("/api/coverages"),
+  listCoverages: (q?: string, minFreqMhz?: string, maxFreqMhz?: string) => {
+    const p = new URLSearchParams();
+    if (q) p.set("q", q);
+    if (minFreqMhz) p.set("min_freq_mhz", minFreqMhz);
+    if (maxFreqMhz) p.set("max_freq_mhz", maxFreqMhz);
+    const qs = p.toString();
+    return reqJson<CoverageRecord[]>(`/api/coverages${qs ? "?" + qs : ""}`);
+  },
+
+  combineCoverages: (body: {
+    coverage_ids: number[];
+    name?: string;
+    mode?: CombinedCoverageMode;
+    weak_color?: string;
+    strong_color?: string;
+    opacity?: number;
+  }) =>
+    reqJson<CombinedCoverageRecord>("/api/coverages/combine", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  listCombinedCoverages: () =>
+    reqJson<CombinedCoverageRecord[]>("/api/coverages/combined"),
+
+  getCombinedCoverage: (id: number) =>
+    reqJson<CombinedCoverageRecord>(`/api/coverages/combined/${id}`),
+
+  deleteCombinedCoverage: (id: number) =>
+    reqJson<{ deleted: boolean }>(`/api/coverages/combined/${id}`, { method: "DELETE" }),
 
   deleteCoverage: (id: number) =>
     reqJson<{ deleted: boolean }>(`/api/coverages/${id}`, { method: "DELETE" }),

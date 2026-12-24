@@ -1,8 +1,11 @@
 import { useEffect, useState } from "react";
 import { Play, XCircle, Trash2, Download, Printer, Crosshair, ArrowRight } from "lucide-react";
 import { api } from "../lib/api";
-import { dbmToUv, dbmToWatts, formatNum, uvToDbm, wattsToDbm } from "../lib/rfUnits";
+import { dbmToUv, dbmToWatts, formatJobStatus, formatNum, formatWatts, uvToDbm, wattsToDbm } from "../lib/rfUnits";
+import { CombineCoveragePanel } from "./CombineCoveragePanel";
 import type {
+  CombinedCoverageMode,
+  CombinedCoverageRecord,
   CoverageJobStatus,
   CoverageRecord,
   CoverageSample,
@@ -15,19 +18,28 @@ interface CoverageTabProps {
   presets: PresetRecord[];
   coverages: CoverageRecord[];
   activeCoverage: CoverageRecord | null;
+  combinedList: CombinedCoverageRecord[];
+  activeCombined: CombinedCoverageRecord | null;
+  combinedMode: CombinedCoverageMode;
+  subTab: "individual" | "combine";
   opacity: number;
   showWeak: boolean;
   showStrong: boolean;
   pickMode: "none" | "create-site" | "sample-coverage";
   lastSample: { lat: number; lon: number; sample: CoverageSample } | null;
+  onSubTabChange: (t: "individual" | "combine") => void;
   onSelectCoverage: (cov: CoverageRecord | null) => void;
+  onSelectCombined: (c: CombinedCoverageRecord | null) => void;
+  onCombinedModeChange: (m: CombinedCoverageMode) => void;
   onOpacityChange: (v: number) => void;
   onToggleWeak: (v: boolean) => void;
   onToggleStrong: (v: boolean) => void;
   onToggleSampleMode: () => void;
   onRefreshCoverages: () => Promise<void>;
+  onRefreshCombined: () => Promise<void>;
   onOpenLinkToPoint: (cov: CoverageRecord, lat: number, lon: number) => void;
   onPrintReport: (cov: CoverageRecord) => void;
+  onPrintCombined: (comb: CombinedCoverageRecord, mode: CombinedCoverageMode) => void;
 }
 
 export function CoverageTab({
@@ -35,19 +47,28 @@ export function CoverageTab({
   presets,
   coverages,
   activeCoverage,
+  combinedList,
+  activeCombined,
+  combinedMode,
+  subTab,
   opacity,
   showWeak,
   showStrong,
   pickMode,
   lastSample,
+  onSubTabChange,
   onSelectCoverage,
+  onSelectCombined,
+  onCombinedModeChange,
   onOpacityChange,
   onToggleWeak,
   onToggleStrong,
   onToggleSampleMode,
   onRefreshCoverages,
+  onRefreshCombined,
   onOpenLinkToPoint,
   onPrintReport,
+  onPrintCombined,
 }: CoverageTabProps) {
   const [name, setName] = useState("Cobertura Local");
   const [siteId, setSiteId] = useState<string>("");
@@ -94,7 +115,7 @@ export function CoverageTab({
     const v = Number(raw.replace(",", "."));
     if (Number.isFinite(v)) {
       setTxPowerDbm(v);
-      setTxPowerWText(formatNum(dbmToWatts(v), 4));
+      setTxPowerWText(formatWatts(dbmToWatts(v)));
     }
   }
 
@@ -122,7 +143,7 @@ export function CoverageTab({
     const dbm = wattsToDbm(p.tx_power_w);
     setTxPowerDbm(dbm);
     setTxPowerDbmText(formatNum(dbm, 2));
-    setTxPowerWText(formatNum(p.tx_power_w, 4));
+    setTxPowerWText(formatWatts(p.tx_power_w));
     setTxGain(String(p.tx_antenna_gain_dbi));
     setRxGain(String(p.rx_antenna_gain_dbi));
     setWeakDbm(p.rx_sensitivity_dbm);
@@ -197,6 +218,42 @@ export function CoverageTab({
 
   return (
     <div className="flex flex-col gap-3 p-3 text-xs">
+      <div className="grid grid-cols-2 gap-1 rounded-lg border border-slate-800 bg-slate-900 p-0.5 text-xs font-medium">
+        <button
+          type="button"
+          onClick={() => onSubTabChange("individual")}
+          className={"rounded-md py-1.5 " + (subTab === "individual" ? "bg-sky-600 text-white" : "text-slate-400 hover:text-slate-200")}
+        >
+          Individual
+        </button>
+        <button
+          type="button"
+          onClick={() => onSubTabChange("combine")}
+          className={"rounded-md py-1.5 " + (subTab === "combine" ? "bg-sky-600 text-white" : "text-slate-400 hover:text-slate-200")}
+        >
+          Combinar ({coverages.length})
+        </button>
+      </div>
+
+      {subTab === "combine" ? (
+        <CombineCoveragePanel
+          coverages={coverages}
+          combinedList={combinedList}
+          activeCombined={activeCombined}
+          combinedMode={combinedMode}
+          opacity={opacity}
+          showWeak={showWeak}
+          showStrong={showStrong}
+          onSelectCombined={onSelectCombined}
+          onModeChange={onCombinedModeChange}
+          onOpacityChange={onOpacityChange}
+          onToggleWeak={onToggleWeak}
+          onToggleStrong={onToggleStrong}
+          onRefreshCombined={onRefreshCombined}
+          onPrintCombined={onPrintCombined}
+        />
+      ) : (
+        <>
       {/* Formulário */}
       <div className="grid grid-cols-2 gap-2 rounded-lg border border-slate-800 bg-slate-900/70 p-2.5">
         <div className="col-span-2 flex flex-wrap gap-1">
@@ -314,7 +371,7 @@ export function CoverageTab({
       {job && (
         <div className="rounded-lg border border-slate-800 bg-slate-900/80 p-2.5">
           <div className="mb-1 flex items-center justify-between text-[11px]">
-            <span>Status: <b>{job.status}</b> ({job.progress}%)</span>
+            <span>Status: <b>{formatJobStatus(job.status)}</b> ({job.progress}%)</span>
             {(job.status === "queued" || job.status === "running") && (
               <button
                 type="button"
@@ -468,6 +525,8 @@ export function CoverageTab({
           ))}
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }

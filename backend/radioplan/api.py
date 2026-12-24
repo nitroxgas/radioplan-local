@@ -1,10 +1,15 @@
 """API REST FastAPI do RadioPlan Local (Marco 2)."""
 from __future__ import annotations
 
+import os
+import shutil
 import sqlite3
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
+
+import numpy as np
 
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse, Response
@@ -17,6 +22,12 @@ from .coverage import (
     field_strength_dbuvm,
     render_overlay_from_grid,
     sample_coverage,
+)
+from .coverage_combine import (
+    MAX_COMBINED_SOURCES,
+    build_combined_kmz_bytes,
+    combine_coverage_grids,
+    render_combined_overlay_from_npz,
 )
 from .csv_io import CsvFormat, decode_csv_bytes, export_sites_csv, parse_sites_csv
 from .db import DEFAULT_COVERAGES_DIR, DEFAULT_DB_PATH, Database
@@ -214,6 +225,15 @@ def _serialize_link_result(
         "warnings": res.warnings,
         "profile": profile_points,
     }
+
+
+class CoverageCombineIn(BaseModel):
+    coverage_ids: list[int] = Field(..., min_length=2)
+    name: str | None = Field(default=None, max_length=200)
+    mode: Literal["best_signal", "overlap"] = "best_signal"
+    weak_color: str = "#ffff00"
+    strong_color: str = "#00ff00"
+    opacity: float = Field(default=0.55, ge=0.0, le=1.0)
 
 
 def create_app(
@@ -602,8 +622,198 @@ def create_app(
         return st
 
     @app.get("/api/coverages")
-    def list_coverages() -> list[dict[str, Any]]:
-        return db.list_coverages()
+    def list_coverages(
+        q: str | None = None,
+        min_freq_mhz: float | None = Query(default=None, gt=0),
+        max_freq_mhz: float | None = Query(default=None, gt=0),
+    ) -> list[dict[str, Any]]:
+        if min_freq_mhz is not None and max_freq_mhz is not None and min_freq_mhz > max_freq_mhz:
+            raise HTTPException(
+                status_code=422,
+                detail="min_freq_mhz deve ser menor ou igual a max_freq_mhz",
+            )
+        return db.list_coverages(q=q, min_freq_mhz=min_freq_mhz, max_freq_mhz=max_freq_mhz)
+
+    # ------------------------------------------------------------ Combined Coverages (C1–C5, registradas ANTES de /{coverage_id})
+    def _safe_combined_grid(combined_id: int) -> tuple[dict[str, Any], Path]:
+        comb = db.get_combined_coverage(combined_id)
+        if not comb:
+            raise HTTPException(status_code=404, detail="cobertura combinada não encontrada")
+        try:
+            p = db.resolve_combined_file(comb["grid_relpath"])
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not p.is_file():
+            raise HTTPException(status_code=404, detail="arquivo da cobertura combinada ausente em disco")
+        return comb, p
+
+    @app.post("/api/coverages/combine", status_code=201)
+    def combine_coverages_endpoint(body: CoverageCombineIn) -> dict[str, Any]:
+        # Validar IDs únicos (rejeitar [1, 1] ou < 2 ou > MAX_COMBINED_SOURCES)
+        seen: set[int] = set()
+        unique_ids: list[int] = []
+        for cid in body.coverage_ids:
+            if cid in seen:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"cobertura duplicada na seleção (id={cid}); selecione IDs distintos",
+                )
+            seen.add(cid)
+            unique_ids.append(cid)
+        if len(unique_ids) < 2:
+            raise HTTPException(status_code=422, detail="selecione ao menos 2 coberturas distintas")
+        if len(unique_ids) > MAX_COMBINED_SOURCES:
+            raise HTTPException(
+                status_code=422,
+                detail=f"máximo de {MAX_COMBINED_SOURCES} coberturas por combinação",
+            )
+
+        sources: list[dict[str, Any]] = []
+        snapshot: list[dict[str, Any]] = []
+        for cid in unique_ids:
+            cov = db.get_coverage(cid)
+            if not cov:
+                raise HTTPException(status_code=404, detail=f"cobertura id={cid} não encontrada")
+            try:
+                grid_path = db.resolve_coverage_file(cov["grid_relpath"])
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            if not grid_path.is_file():
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"arquivo grid.npz ausente para a cobertura '{cov['name']}' (id={cid})",
+                )
+            snap_item = {
+                "id": cov["id"],
+                "name": cov["name"],
+                "site_name": cov["site_name"],
+                "lat": cov["lat"],
+                "lon": cov["lon"],
+                "freq_mhz": cov["freq_mhz"],
+                "max_range_km": cov["max_range_km"],
+                "total_area_km2": cov["total_area_km2"],
+            }
+            snapshot.append(snap_item)
+            sources.append({**snap_item, "grid_path": grid_path})
+
+        try:
+            res = combine_coverage_grids(sources)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        folder_name = uuid.uuid4().hex[:12]
+        db.combined_dir.mkdir(parents=True, exist_ok=True)
+        tmp_dir = db.combined_dir / f".tmp_{folder_name}"
+        final_dir = db.combined_dir / folder_name
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            np.savez_compressed(
+                str(tmp_dir / "combined_grid.npz"),
+                combined_class=res["combined_class"],
+                overlap_count=res["overlap_count"],
+                best_rx_dbm=res["best_rx_dbm"],
+                north=np.float64(res["bounds"]["north"]),
+                south=np.float64(res["bounds"]["south"]),
+                east=np.float64(res["bounds"]["east"]),
+                west=np.float64(res["bounds"]["west"]),
+            )
+            os.replace(tmp_dir, final_dir)
+        except BaseException:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            raise
+
+        comb_name = (body.name or "").strip() or f"Combinação ({len(unique_ids)} coberturas)"
+        return db.create_combined_coverage({
+            "name": comb_name,
+            "mode": body.mode,
+            "coverage_ids": unique_ids,
+            "sources": snapshot,
+            "north": res["bounds"]["north"],
+            "south": res["bounds"]["south"],
+            "east": res["bounds"]["east"],
+            "west": res["bounds"]["west"],
+            "area_weak_km2": res["area_weak_km2"],
+            "area_strong_km2": res["area_strong_km2"],
+            "area_total_km2": res["area_total_km2"],
+            "area_overlap_2plus_km2": res["area_overlap_2plus_km2"],
+            "individual_max_total_km2": res["individual_max_total_km2"],
+            "gain_km2": res["gain_km2"],
+            "warnings": res["warnings"],
+            "weak_color": body.weak_color,
+            "strong_color": body.strong_color,
+            "opacity": body.opacity,
+            "grid_relpath": f"{folder_name}/combined_grid.npz",
+        })
+
+    @app.get("/api/coverages/combined")
+    def list_combined_coverages() -> list[dict[str, Any]]:
+        return db.list_combined_coverages()
+
+    @app.get("/api/coverages/combined/{combined_id}")
+    def get_combined_coverage(combined_id: int) -> dict[str, Any]:
+        comb = db.get_combined_coverage(combined_id)
+        if not comb:
+            raise HTTPException(status_code=404, detail="cobertura combinada não encontrada")
+        return comb
+
+    @app.delete("/api/coverages/combined/{combined_id}")
+    def delete_combined_coverage(combined_id: int) -> dict[str, Any]:
+        if not db.delete_combined_coverage(combined_id):
+            raise HTTPException(status_code=404, detail="cobertura combinada não encontrada")
+        return {"deleted": True, "id": combined_id}
+
+    @app.get("/api/coverages/combined/{combined_id}/overlay.png")
+    def get_combined_overlay(
+        combined_id: int,
+        mode: Literal["best_signal", "overlap"] | None = Query(default=None),
+        show_weak: bool = Query(default=True),
+        show_strong: bool = Query(default=True),
+    ) -> Response:
+        comb, grid_path = _safe_combined_grid(combined_id)
+        eff_mode = mode or comb.get("mode", "best_signal")
+        png_bytes = render_combined_overlay_from_npz(
+            grid_path=grid_path,
+            mode=eff_mode,
+            weak_color=comb.get("weak_color", "#ffff00"),
+            strong_color=comb.get("strong_color", "#00ff00"),
+            opacity=float(comb.get("opacity", 0.55)),
+            show_weak=show_weak,
+            show_strong=show_strong,
+        )
+        return Response(content=png_bytes, media_type="image/png")
+
+    @app.get("/api/coverages/combined/{combined_id}/export.kmz")
+    def get_combined_kmz(
+        combined_id: int,
+        mode: Literal["best_signal", "overlap"] | None = Query(default=None),
+        show_weak: bool = Query(default=True),
+        show_strong: bool = Query(default=True),
+    ) -> Response:
+        comb, grid_path = _safe_combined_grid(combined_id)
+        eff_mode = mode or comb.get("mode", "best_signal")
+        png_bytes = render_combined_overlay_from_npz(
+            grid_path=grid_path,
+            mode=eff_mode,
+            weak_color=comb.get("weak_color", "#ffff00"),
+            strong_color=comb.get("strong_color", "#00ff00"),
+            opacity=float(comb.get("opacity", 0.55)),
+            show_weak=show_weak,
+            show_strong=show_strong,
+        )
+        kmz_bytes = build_combined_kmz_bytes(
+            name=comb["name"],
+            mode=eff_mode,
+            bounds=comb["bounds"],
+            sources_snapshot=comb["sources"],
+            overlay_png_bytes=png_bytes,
+        )
+        return Response(
+            content=kmz_bytes,
+            media_type="application/vnd.google-earth.kmz",
+            headers={
+                "Content-Disposition": f'attachment; filename="combinacao_{combined_id}_{eff_mode}.kmz"'
+            },
+        )
 
     @app.get("/api/coverages/{coverage_id}")
     def get_coverage(coverage_id: int) -> dict[str, Any]:

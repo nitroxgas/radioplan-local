@@ -393,7 +393,10 @@ _RE_UTM_STD = _re.compile(
     r"^(\d{1,2})\s*([C-HJ-NP-Xc-hj-np-x])\s+(\d+(?:[.,]\d+)?)\s+(\d+(?:[.,]\d+)?)$"
 )
 _RE_DMS_PART = _re.compile(
-    r"""^([+-])?\s*(\d{1,3})\s*[°ºd]\s*(\d{1,2})\s*['’m′]\s*(\d{1,2}(?:[.,]\d+)?)?\s*(?:["”s″])?\s*([NSEWOnselwo])?$"""
+    r"""^(?:([NSEWOnselwo])\s*)?([+-])?\s*(\d{1,3})\s*[°ºd]\s*(\d{1,2})\s*['’m′]\s*(\d{1,2}(?:[.,]\d+)?)?\s*(?:["”s″])?\s*([NSEWOnselwo])?$"""
+)
+_RE_DMS_PLAIN_PAIR = _re.compile(
+    r"""^(?:([NSns])\s+(\d{1,2})\s+(\d{1,2})\s+(\d{1,2}(?:[.,]\d+)?)\s+([EWOewoLl])\s+(\d{1,3})\s+(\d{1,2})\s+(\d{1,2}(?:[.,]\d+)?)|(\d{1,2})\s+(\d{1,2})\s+(\d{1,2}(?:[.,]\d+)?)\s+([NSns])\s+(\d{1,3})\s+(\d{1,2})\s+(\d{1,2}(?:[.,]\d+)?)\s+([EWOewoLl]))$"""
 )
 _RE_DEC_PART = _re.compile(r"^([+-]?\d{1,3}(?:\.\d+)?)\s*([NSEWOnselwo])?$")
 
@@ -437,12 +440,19 @@ def _parse_dms_token(tok: str, expected_axis: str) -> float:
     m = _RE_DMS_PART.match(tok.strip())
     if not m:
         raise ValueError(f"DMS inválido: {tok}")
-    sign_str, deg_s, min_s, sec_s, hemi = m.groups()
+    hemi_pre, sign_str, deg_s, min_s, sec_s, hemi_post = m.groups()
+    if hemi_pre and hemi_post:
+        raise ValueError(f"hemisfério duplicado em DMS: {tok}")
+    hemi = hemi_pre or hemi_post
     deg = int(deg_s)
     minutes = int(min_s)
     seconds = float((sec_s or "0").replace(",", "."))
     if minutes >= 60 or seconds >= 60:
         raise ValueError("minutos/segundos fora do intervalo")
+    if expected_axis == "lat" and deg > 90:
+        raise ValueError("graus de latitude fora do intervalo")
+    if expected_axis == "lon" and deg > 180:
+        raise ValueError("graus de longitude fora do intervalo")
     sign = -1 if sign_str == "-" else None
     if hemi:
         h = hemi.upper()
@@ -486,15 +496,18 @@ def parse_coordinate(q: str) -> dict:
         lat, lon = utm_to_latlon(int(zone_s), hemi, float(e_s.replace(",", ".")), float(n_s.replace(",", ".")))
         return _format_all_coords(lat, lon, "utm")
 
-    # 4) DMS (contém símbolo de grau ou aspas)
+    # 4) DMS com símbolos (aceita hemisfério antes ou depois do grau — N1, NB5)
     if any(sym in raw for sym in ("°", "º", "'", "’", "′")):
         if "," in raw and not _re.search(r"\d,\d", raw):
             parts = [p.strip() for p in raw.split(",", 1)]
         elif ";" in raw:
             parts = [p.strip() for p in raw.split(";", 1)]
         else:
-            # separa após hemisfério ou aspas de segundos
-            m2 = _re.match(r"""^(.+?(?:["”″]\s*[NSns]?|[NSns]))\s+(.+)$""", raw)
+            # separa antes do segundo token com hemisfério prefixado ou após aspas/hemisfério da latitude
+            m2 = _re.match(
+                r"""^([NSns]\s+\d{1,3}\s*[°ºd].+?)\s+([EWOewoLl]\s+\d{1,3}\s*[°ºd].+)$""",
+                raw,
+            ) or _re.match(r"""^(.+?(?:["”″]\s*[NSns]?|[NSns]))\s+(.+)$""", raw)
             if not m2:
                 raise ValueError(f"formato DMS não reconhecido: {raw}")
             parts = [m2.group(1).strip(), m2.group(2).strip()]
@@ -502,6 +515,23 @@ def parse_coordinate(q: str) -> dict:
             raise ValueError(f"formato DMS inválido: {raw}")
         lat = _parse_dms_token(parts[0], "lat")
         lon = _parse_dms_token(parts[1], "lon")
+        return _format_all_coords(lat, lon, "dms")
+
+    # 4b) DMS sem símbolos separado por espaços (NB5):
+    # "27 35 51.2 S 48 27 49.0 W" ou "S 27 35 51.2 W 48 27 49.0"
+    m_plain = _RE_DMS_PLAIN_PAIR.match(raw)
+    if m_plain:
+        g = m_plain.groups()
+        if g[0] is not None:
+            lat_h, lat_d, lat_m, lat_s, lon_h, lon_d, lon_m, lon_s = g[0:8]
+        else:
+            lat_d, lat_m, lat_s, lat_h, lon_d, lon_m, lon_s, lon_h = g[8:16]
+        ld, lm, ls = int(lat_d), int(lat_m), float(lat_s.replace(",", "."))
+        od, om, os_ = int(lon_d), int(lon_m), float(lon_s.replace(",", "."))
+        if lm >= 60 or ls >= 60 or om >= 60 or os_ >= 60:
+            raise ValueError("minutos/segundos fora do intervalo")
+        lat = dms_to_decimal(ld, lm, ls, hemisphere=lat_h)
+        lon = dms_to_decimal(od, om, os_, hemisphere=lon_h)
         return _format_all_coords(lat, lon, "dms")
 
     # 5) Decimal: "lat, lon" ou "lat; lon" ou "lat lon"

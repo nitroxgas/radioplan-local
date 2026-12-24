@@ -193,6 +193,30 @@ CREATE TABLE IF NOT EXISTS coverages (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS combined_coverages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'best_signal',
+    coverage_ids_json TEXT NOT NULL,
+    sources_snapshot_json TEXT NOT NULL,
+    north REAL NOT NULL,
+    south REAL NOT NULL,
+    east REAL NOT NULL,
+    west REAL NOT NULL,
+    area_weak_km2 REAL NOT NULL,
+    area_strong_km2 REAL NOT NULL,
+    area_total_km2 REAL NOT NULL,
+    area_overlap_2plus_km2 REAL NOT NULL,
+    individual_max_total_km2 REAL NOT NULL,
+    gain_km2 REAL NOT NULL,
+    warnings_json TEXT NOT NULL DEFAULT '[]',
+    weak_color TEXT NOT NULL DEFAULT '#ffff00',
+    strong_color TEXT NOT NULL DEFAULT '#00ff00',
+    opacity REAL NOT NULL DEFAULT 0.55,
+    grid_relpath TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -205,12 +229,17 @@ class Database:
         self,
         db_path: Path | str = DEFAULT_DB_PATH,
         coverages_dir: Path | str | None = None,
+        combined_dir: Path | str | None = None,
     ):
         self.db_path = Path(db_path)
         if coverages_dir is not None:
             self.coverages_dir = Path(coverages_dir)
         else:
             self.coverages_dir = self.db_path.parent / "coverages"
+        if combined_dir is not None:
+            self.combined_dir = Path(combined_dir)
+        else:
+            self.combined_dir = self.db_path.parent / "combined"
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -228,6 +257,7 @@ class Database:
     def init_db(self) -> None:
         """Cria o schema e faz seed dos 6 presets em PT-BR de forma idempotente."""
         self.coverages_dir.mkdir(parents=True, exist_ok=True)
+        self.combined_dir.mkdir(parents=True, exist_ok=True)
         now = _now_iso()
         with self._connect() as conn:
             conn.executescript(_SCHEMA_SQL)
@@ -604,9 +634,27 @@ class Database:
         }
         return d
 
-    def list_coverages(self) -> list[dict[str, Any]]:
+    def list_coverages(
+        self,
+        q: str | None = None,
+        min_freq_mhz: float | None = None,
+        max_freq_mhz: float | None = None,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if q and q.strip():
+            like = f"%{q.strip().lower()}%"
+            clauses.append("(LOWER(name) LIKE ? OR LOWER(site_name) LIKE ?)")
+            params.extend([like, like])
+        if min_freq_mhz is not None:
+            clauses.append("freq_mhz >= ?")
+            params.append(float(min_freq_mhz))
+        if max_freq_mhz is not None:
+            clauses.append("freq_mhz <= ?")
+            params.append(float(max_freq_mhz))
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         with self._connect() as conn:
-            rows = conn.execute("SELECT * FROM coverages ORDER BY id DESC").fetchall()
+            rows = conn.execute(f"SELECT * FROM coverages {where} ORDER BY id DESC", params).fetchall()
         return [self._row_to_coverage(r) for r in rows]
 
     def get_coverage(self, coverage_id: int) -> dict[str, Any] | None:
@@ -683,6 +731,97 @@ class Database:
             # remove pasta da cobertura com proteção contra path traversal
             base = self.coverages_dir.resolve()
             rel = Path(cov["overlay_relpath"])
+            folder = (base / rel.parent).resolve()
+            if folder != base and folder.is_relative_to(base) and folder.exists():
+                shutil.rmtree(folder, ignore_errors=True)
+        return deleted
+
+    # ------------------------------------------------------------ combined_coverages (Marco 4)
+    @staticmethod
+    def _row_to_combined(row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        d["coverage_ids"] = json.loads(d.pop("coverage_ids_json"))
+        d["sources"] = json.loads(d.pop("sources_snapshot_json"))
+        d["warnings"] = json.loads(d.pop("warnings_json"))
+        d["bounds"] = {
+            "north": d["north"],
+            "south": d["south"],
+            "east": d["east"],
+            "west": d["west"],
+        }
+        return d
+
+    def list_combined_coverages(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM combined_coverages ORDER BY id DESC").fetchall()
+        return [self._row_to_combined(r) for r in rows]
+
+    def get_combined_coverage(self, combined_id: int) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM combined_coverages WHERE id = ?", (combined_id,)).fetchone()
+        return self._row_to_combined(row) if row else None
+
+    def create_combined_coverage(self, data: dict[str, Any]) -> dict[str, Any]:
+        now = _now_iso()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO combined_coverages (
+                    name, mode, coverage_ids_json, sources_snapshot_json,
+                    north, south, east, west,
+                    area_weak_km2, area_strong_km2, area_total_km2,
+                    area_overlap_2plus_km2, individual_max_total_km2, gain_km2,
+                    warnings_json, weak_color, strong_color, opacity,
+                    grid_relpath, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    data["name"].strip(),
+                    str(data.get("mode", "best_signal")),
+                    json.dumps(data["coverage_ids"], ensure_ascii=False),
+                    json.dumps(data["sources"], ensure_ascii=False),
+                    float(data["north"]),
+                    float(data["south"]),
+                    float(data["east"]),
+                    float(data["west"]),
+                    float(data["area_weak_km2"]),
+                    float(data["area_strong_km2"]),
+                    float(data["area_total_km2"]),
+                    float(data["area_overlap_2plus_km2"]),
+                    float(data["individual_max_total_km2"]),
+                    float(data["gain_km2"]),
+                    json.dumps(data.get("warnings", []), ensure_ascii=False),
+                    str(data.get("weak_color", "#ffff00")),
+                    str(data.get("strong_color", "#00ff00")),
+                    float(data.get("opacity", 0.55)),
+                    str(data["grid_relpath"]),
+                    now,
+                ),
+            )
+            cid = int(cur.lastrowid)
+            conn.commit()
+            row = conn.execute("SELECT * FROM combined_coverages WHERE id = ?", (cid,)).fetchone()
+        return self._row_to_combined(row)
+
+    def resolve_combined_file(self, relpath: str) -> Path:
+        """Resolve caminho relativo dentro de combined_dir com guarda contra path traversal (C5)."""
+        base = self.combined_dir.resolve()
+        candidate = (base / relpath).resolve()
+        if not candidate.is_relative_to(base):
+            raise ValueError("caminho fora da pasta de coberturas combinadas")
+        return candidate
+
+    def delete_combined_coverage(self, combined_id: int) -> bool:
+        comb = self.get_combined_coverage(combined_id)
+        if not comb:
+            return False
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM combined_coverages WHERE id = ?", (combined_id,))
+            conn.commit()
+            deleted = cur.rowcount > 0
+        if deleted:
+            base = self.combined_dir.resolve()
+            rel = Path(comb["grid_relpath"])
             folder = (base / rel.parent).resolve()
             if folder != base and folder.is_relative_to(base) and folder.exists():
                 shutil.rmtree(folder, ignore_errors=True)

@@ -1,0 +1,16 @@
+
+> radioplan-frontend@0.3.0 test:units
+> node --experimental-strip-types --test src/lib/rfUnits.test.ts
+
+✔ conversões 50 ohm coerentes com M1 (0.74116ms)
+✔ round-trip W <-> dBm e dBm <-> uV sem drift (20 alternâncias) (0.171392ms)
+✔ NB6: formatWatts adaptativo nunca exibe '0' para potência muito baixa (0.283161ms)
+✔ entradas inválidas rejeitadas (0.231592ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 93.544527

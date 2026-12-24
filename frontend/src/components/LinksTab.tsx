@@ -6,6 +6,7 @@ import {
   dbmToWatts,
   fadeMarginColor,
   formatNum,
+  formatWatts,
   uvToDbm,
   wattsToDbm,
 } from "../lib/rfUnits";
@@ -114,7 +115,7 @@ export function LinksTab({
     const v = Number(raw.replace(",", "."));
     if (Number.isFinite(v)) {
       setTxPowerDbm(v);
-      setTxPowerWText(formatNum(dbmToWatts(v), 4));
+      setTxPowerWText(formatWatts(dbmToWatts(v)));
     }
   }
 
@@ -142,7 +143,7 @@ export function LinksTab({
     const dbm = wattsToDbm(p.tx_power_w);
     setTxPowerDbm(dbm);
     setTxPowerDbmText(formatNum(dbm, 2));
-    setTxPowerWText(formatNum(p.tx_power_w, 4));
+    setTxPowerWText(formatWatts(p.tx_power_w));
     setTxLoss(String(p.tx_line_loss_db));
     setTxGain(String(p.tx_antenna_gain_dbi));
     setRxGain(String(p.rx_antenna_gain_dbi));
@@ -190,6 +191,9 @@ export function LinksTab({
   useEffect(() => {
     const payload = buildPayload();
     if (!payload) {
+      abortRef.current?.abort();
+      reqIdRef.current += 1;
+      setCalculating(false);
       setResult(null);
       onActiveLinkChange(null);
       return;
@@ -467,7 +471,7 @@ export function LinksTab({
             <div>Sinal RX: <b>{result.received_dbm.toFixed(2)} dBm</b> ({result.received_uv.toFixed(2)} µV)</div>
             <div>Distância: <b>{result.distance_km.toFixed(3)} km</b></div>
             <div>EIRP: <b>{result.eirp_w.toFixed(3)} W</b> ({result.eirp_dbm.toFixed(1)} dBm)</div>
-            <div>System Gain: <b>{result.system_gain_db.toFixed(2)} dB</b></div>
+            <div>Ganho do Sistema: <b>{result.system_gain_db.toFixed(2)} dB</b></div>
             <div>Espaço Livre: <b>{result.fspl_db.toFixed(2)} dB</b></div>
             <div>Obstrução: <b>{result.terrain_loss_db.toFixed(2)} dB</b></div>
             <div>Estatística: <b>{result.statistical_loss_db.toFixed(2)} dB</b></div>

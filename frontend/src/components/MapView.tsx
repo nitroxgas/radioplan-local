@@ -1,11 +1,12 @@
 import { useEffect, useImperativeHandle, useRef, forwardRef } from "react";
 import maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
-import type { BaseMapId, CoverageRecord, LinkRecord, ProfilePoint, SiteRecord } from "../types";
+import type { BaseMapId, CombinedCoverageSource, LinkRecord, ProfilePoint, SiteRecord } from "../types";
 import { fadeMarginColor, groupColor } from "../lib/rfUnits";
 
 export interface MapViewHandle {
   flyTo: (lat: number, lon: number, zoom?: number) => void;
+  fitBounds: (bounds: { north: number; south: number; east: number; west: number }) => void;
   captureSnapshot: () => string | null;
 }
 
@@ -24,9 +25,10 @@ interface MapViewProps {
   savedLinks: LinkRecord[];
   activeLink: ActiveLinkLine | null;
   hoverProfilePoint: ProfilePoint | null;
-  activeCoverage: CoverageRecord | null;
+  overlayBounds: { north: number; south: number; east: number; west: number } | null;
   coverageOverlayUrl: string | null;
   coverageOpacity: number;
+  highlightedTxSites?: CombinedCoverageSource[];
   pickMode: "none" | "create-site" | "sample-coverage";
   onMapClick: (lat: number, lon: number) => void;
   onSiteClick: (site: SiteRecord) => void;
@@ -91,9 +93,10 @@ export const MapView = forwardRef<MapViewHandle, MapViewProps>(function MapView(
     savedLinks,
     activeLink,
     hoverProfilePoint,
-    activeCoverage,
+    overlayBounds,
     coverageOverlayUrl,
     coverageOpacity,
+    highlightedTxSites,
     pickMode,
     onMapClick,
     onSiteClick,
@@ -105,12 +108,22 @@ export const MapView = forwardRef<MapViewHandle, MapViewProps>(function MapView(
   const mapRef = useRef<maplibregl.Map | null>(null);
   const siteMarkersRef = useRef<maplibregl.Marker[]>([]);
   const hoverMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const txHighlightMarkersRef = useRef<maplibregl.Marker[]>([]);
   const callbacksRef = useRef({ onMapClick, onSiteClick, onSiteDragEnd, onCursorMove });
   callbacksRef.current = { onMapClick, onSiteClick, onSiteDragEnd, onCursorMove };
 
   useImperativeHandle(ref, () => ({
     flyTo: (lat: number, lon: number, zoom = 13) => {
       mapRef.current?.flyTo({ center: [lon, lat], zoom, duration: 500 });
+    },
+    fitBounds: (bounds) => {
+      mapRef.current?.fitBounds(
+        [
+          [bounds.west, bounds.south],
+          [bounds.east, bounds.north],
+        ],
+        { padding: 48, duration: 700 }
+      );
     },
     captureSnapshot: () => {
       try {
@@ -332,8 +345,8 @@ export const MapView = forwardRef<MapViewHandle, MapViewProps>(function MapView(
     const applyOverlay = () => {
       if (map.getLayer("coverage-layer")) map.removeLayer("coverage-layer");
       if (map.getSource("coverage-src")) map.removeSource("coverage-src");
-      if (!activeCoverage || !coverageOverlayUrl) return;
-      const { north, south, east, west } = activeCoverage.bounds;
+      if (!overlayBounds || !coverageOverlayUrl) return;
+      const { north, south, east, west } = overlayBounds;
       map.addSource("coverage-src", {
         type: "image",
         url: coverageOverlayUrl,
@@ -359,7 +372,34 @@ export const MapView = forwardRef<MapViewHandle, MapViewProps>(function MapView(
     if (map.isStyleLoaded()) applyOverlay();
     else map.once("load", applyOverlay);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeCoverage?.id, coverageOverlayUrl]);
+  }, [overlayBounds?.north, overlayBounds?.south, overlayBounds?.east, overlayBounds?.west, coverageOverlayUrl]);
+
+  // Marcadores destacados dos sites TX incluídos em cobertura combinada (C5)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    for (const m of txHighlightMarkersRef.current) m.remove();
+    txHighlightMarkersRef.current = [];
+    if (!highlightedTxSites || highlightedTxSites.length === 0) return;
+    for (const src of highlightedTxSites) {
+      const el = document.createElement("div");
+      el.title = `TX: ${src.site_name || src.name} (${src.freq_mhz} MHz)`;
+      el.style.width = "16px";
+      el.style.height = "16px";
+      el.style.borderRadius = "9999px";
+      el.style.background = "#f97316";
+      el.style.border = "3px solid #ffffff";
+      el.style.boxShadow = "0 0 10px rgba(249,115,22,0.9)";
+      const marker = new maplibregl.Marker({ element: el })
+        .setLngLat([src.lon, src.lat])
+        .addTo(map);
+      txHighlightMarkersRef.current.push(marker);
+    }
+    return () => {
+      for (const m of txHighlightMarkersRef.current) m.remove();
+      txHighlightMarkersRef.current = [];
+    };
+  }, [highlightedTxSites]);
 
   // Atualiza opacidade sem recarregar imagem
   useEffect(() => {

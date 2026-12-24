@@ -1,0 +1,20 @@
+SMOKE_DB_SEEDED_OK
+HTTP_OK: {
+  assets: [ '/assets/index-CgJZZxdM.js', '/assets/index-CsVBjE3Y.css' ],
+  nb5Qra6: 'GG52SJ',
+  seedCoverages: 2
+}
+CDP_OK: {
+  tabsTested: [
+    'Sites',
+    'Enlaces',
+    'Cobertura/Individual',
+    'Cobertura/Combinar',
+    'Melhor Sinal',
+    'Redundância (Sobreposição)'
+  ],
+  local4xx: [],
+  consoleErrors: [],
+  pageErrors: []
+}
+SMOKE_M4_DONE_OK
