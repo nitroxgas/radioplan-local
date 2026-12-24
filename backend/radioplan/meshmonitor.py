@@ -1012,7 +1012,12 @@ class MeshMonitorSyncManager:
                 admins = [u for u in self.db.list_users() if u.get("role") == "admin" and u.get("status") == "active"]
                 if admins:
                     eff_owner = int(admins[0]["id"])
-            applied = self.db.apply_meshmonitor_plan(plan["source_id"], plan["operations"], owner_id=eff_owner)
+            applied = self.db.apply_meshmonitor_plan(
+                plan["source_id"],
+                plan["operations"],
+                owner_id=eff_owner,
+                publish_public_sites=bool(cfg.get("publish_public_sites", False)),
+            )
             self.db.save_meshmonitor_status(
                 kind=kind,
                 result="ok",

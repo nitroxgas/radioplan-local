@@ -9,11 +9,18 @@ import {
   HardDrive,
   Search,
   Antenna,
+  LogIn,
+  LogOut,
+  Users,
+  KeyRound,
+  User as UserIcon,
 } from "lucide-react";
-import { api } from "./lib/api";
+import { api, setOnUnauthorized } from "./lib/api";
+import { deriveAuthCapabilities } from "./lib/authHelpers";
 import type {
   ActiveTab,
   AntennaRecord,
+  AuthMeResponse,
   BaseMapId,
   BuiltinAntennaRecord,
   CombinedCoverageMode,
@@ -32,12 +39,24 @@ import { SitesTab } from "./components/SitesTab";
 import { LinksTab, type ExternalLinkSeed } from "./components/LinksTab";
 import { CoverageTab } from "./components/CoverageTab";
 import { AntennasTab } from "./components/AntennasTab";
+import { BootstrapOverlay, AuthModal, ChangePasswordModal } from "./components/AuthModals";
+import { AdminModal } from "./components/AdminModal";
 
 export function App() {
   const mapRef = useRef<MapViewHandle | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [activeTab, setActiveTab] = useState<ActiveTab>("sites");
   const [baseMap, setBaseMap] = useState<BaseMapId>("osm");
+
+  const [authMe, setAuthMe] = useState<AuthMeResponse | null>(null);
+  const [authLoaded, setAuthLoaded] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [changePassOpen, setChangePassOpen] = useState(false);
+  const [adminModalOpen, setAdminModalOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [sessionEpoch, setSessionEpoch] = useState(0);
+
+  const auth = useMemo(() => deriveAuthCapabilities(authMe), [authMe]);
 
   const [health, setHealth] = useState<HealthData | null>(null);
   const [sites, setSites] = useState<SiteRecord[]>([]);
@@ -114,32 +133,89 @@ export function App() {
     setAntennas(await api.listAntennas());
   }, []);
 
-  useEffect(() => {
-    void (async () => {
-      try {
-        const [h, s, p, l, c, cc, ants, builtins] = await Promise.all([
-          api.health(),
-          api.listSites(),
-          api.listPresets(),
-          api.listLinks(),
-          api.listCoverages(),
-          api.listCombinedCoverages(),
-          api.listAntennas(),
-          api.listBuiltinAntennas(),
-        ]);
-        setHealth(h);
-        setSites(s);
-        setPresets(p);
-        setSavedLinks(l);
-        setCoverages(c);
-        setCombinedList(cc);
-        setAntennas(ants);
-        setBuiltinAntennas(builtins);
-      } catch {
-        // backend indisponível
+  const loadAllData = useCallback(async () => {
+    try {
+      const me = await api.authMe();
+      setAuthMe(me);
+      setAuthLoaded(true);
+      if (me.needs_bootstrap) {
+        setSites([]);
+        setPresets([]);
+        setSavedLinks([]);
+        setCoverages([]);
+        setCombinedList([]);
+        setAntennas([]);
+        return;
       }
-    })();
+      const [h, s, p, l, c, cc, ants, builtins] = await Promise.all([
+        api.health(),
+        api.listSites(),
+        api.listPresets(),
+        api.listLinks(),
+        api.listCoverages(),
+        api.listCombinedCoverages(),
+        api.listAntennas(),
+        api.listBuiltinAntennas(),
+      ]);
+      setHealth(h);
+      setSites(s);
+      setPresets(p);
+      setSavedLinks(l);
+      setCoverages(c);
+      setCombinedList(cc);
+      setAntennas(ants);
+      setBuiltinAntennas(builtins);
+    } catch {
+      setAuthLoaded(true);
+    }
   }, []);
+
+  // B1: limpeza integral de estado em memória no logout, troca de conta ou 401
+  const resetStateAndReload = useCallback(async () => {
+    setSites([]);
+    setPresets([]);
+    setSavedLinks([]);
+    setCoverages([]);
+    setCombinedList([]);
+    setAntennas([]);
+    setSelectedSiteId(null);
+    setPickMode("none");
+    setPickedCoords(null);
+    setActiveLinkLine(null);
+    setHoverProfilePoint(null);
+    setExternalLinkSeed(null);
+    setActiveCoverage(null);
+    setActiveCombined(null);
+    setLastSample(null);
+    setPrintReport(null);
+    setPrintCombined(null);
+    setGlobalQuery("");
+    setAccountMenuOpen(false);
+    setAdminModalOpen(false);
+    setChangePassOpen(false);
+    setOverlayVersion((v) => v + 1);
+    setSessionEpoch((e) => e + 1);
+    await loadAllData();
+  }, [loadAllData]);
+
+  const refreshAuthMeOnly = useCallback(async () => {
+    try {
+      setAuthMe(await api.authMe());
+    } catch {
+      // ignora
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAllData();
+  }, [loadAllData]);
+
+  useEffect(() => {
+    setOnUnauthorized(() => {
+      void resetStateAndReload();
+    });
+    return () => setOnUnauthorized(null);
+  }, [resetStateAndReload]);
 
   const globalMatches = useMemo(() => {
     const q = globalQuery.trim().toLowerCase();
@@ -191,6 +267,7 @@ export function App() {
   }
 
   async function handleSiteDragEnd(site: SiteRecord, lat: number, lon: number) {
+    if (site.can_write === false || !auth.authenticated) return;
     let elev = site.elevation_m;
     try {
       const ev = await api.demElevation(lat, lon);
@@ -300,6 +377,83 @@ export function App() {
               {health.dem_cache.offline ? " • offline" : ""}
             </div>
           )}
+          {authLoaded && auth.isMultiuser && !auth.authenticated && (
+            <button
+              type="button"
+              data-testid="open-auth-btn"
+              onClick={() => setAuthModalOpen(true)}
+              className="inline-flex items-center gap-1 rounded bg-sky-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-sky-500"
+            >
+              <LogIn className="h-3.5 w-3.5" />
+              Entrar / Cadastrar
+            </button>
+          )}
+          {authLoaded && auth.isMultiuser && auth.authenticated && auth.user && (
+            <div className="relative flex items-center gap-1.5">
+              {auth.isAdmin && (
+                <button
+                  type="button"
+                  data-testid="open-admin-btn"
+                  onClick={() => setAdminModalOpen(true)}
+                  className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-200 hover:bg-slate-800"
+                  title="Gerenciar usuários e auditoria"
+                >
+                  <Users className="h-3.5 w-3.5 text-sky-400" />
+                  <span className="hidden sm:inline">Usuários</span>
+                  {auth.pendingUsersCount > 0 && (
+                    <span
+                      data-testid="pending-users-badge"
+                      className="rounded-full bg-amber-500 px-1.5 py-0.2 text-[10px] font-bold text-slate-950"
+                    >
+                      {auth.pendingUsersCount}
+                    </span>
+                  )}
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="account-menu-btn"
+                onClick={() => setAccountMenuOpen((v) => !v)}
+                className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-200 hover:bg-slate-800"
+              >
+                <UserIcon className="h-3.5 w-3.5 text-emerald-400" />
+                <span className="max-w-[110px] truncate">{auth.user.display_name || auth.user.username}</span>
+                <span className="rounded bg-slate-800 px-1 text-[10px] text-slate-400">{auth.user.role}</span>
+              </button>
+              {accountMenuOpen && (
+                <div className="absolute right-0 top-9 z-40 w-44 rounded-lg border border-slate-700 bg-slate-900 py-1 shadow-xl">
+                  <div className="border-b border-slate-800 px-3 py-1.5 text-[11px] text-slate-400">
+                    @{auth.user.username}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      setChangePassOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-slate-200 hover:bg-slate-800"
+                  >
+                    <KeyRound className="h-3.5 w-3.5" /> Trocar senha
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="logout-btn"
+                    onClick={async () => {
+                      try {
+                        await api.authLogout();
+                      } catch {
+                        // ignora
+                      }
+                      await resetStateAndReload();
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-red-300 hover:bg-slate-800"
+                  >
+                    <LogOut className="h-3.5 w-3.5" /> Sair
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </header>
 
@@ -361,6 +515,8 @@ export function App() {
             <div className="min-h-0 flex-1 overflow-y-auto">
               {activeTab === "sites" && (
                 <SitesTab
+                  key={`sites-${sessionEpoch}`}
+                  auth={auth}
                   sites={sites}
                   selectedSiteId={selectedSiteId}
                   pickMode={pickMode}
@@ -375,6 +531,8 @@ export function App() {
               )}
               {activeTab === "links" && (
                 <LinksTab
+                  key={`links-${sessionEpoch}`}
+                  auth={auth}
                   sites={sites}
                   presets={presets}
                   savedLinks={savedLinks}
@@ -389,6 +547,8 @@ export function App() {
               )}
               {activeTab === "coverage" && (
                 <CoverageTab
+                  key={`cov-${sessionEpoch}`}
+                  auth={auth}
                   sites={sites}
                   presets={presets}
                   coverages={coverages}
@@ -461,6 +621,8 @@ export function App() {
               )}
               {activeTab === "antennas" && (
                 <AntennasTab
+                  key={`ant-${sessionEpoch}`}
+                  auth={auth}
                   antennas={antennas}
                   builtins={builtinAntennas}
                   onRefreshAntennas={refreshAntennas}
@@ -500,6 +662,24 @@ export function App() {
           )}
         </main>
       </div>
+
+      {authLoaded && authMe?.needs_bootstrap && (
+        <BootstrapOverlay onSuccess={resetStateAndReload} />
+      )}
+      <AuthModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        onAuthenticated={resetStateAndReload}
+      />
+      <ChangePasswordModal
+        open={changePassOpen}
+        onClose={() => setChangePassOpen(false)}
+      />
+      <AdminModal
+        open={adminModalOpen}
+        onClose={() => setAdminModalOpen(false)}
+        onUsersChanged={refreshAuthMeOnly}
+      />
 
       {/* Relatório Imprimível (@media print — F6) */}
       {printReport && (

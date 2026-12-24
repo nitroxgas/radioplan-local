@@ -8,6 +8,9 @@ export interface SiteRecord {
   description: string;
   zoom: number;
   is_home: boolean;
+  owner_id?: number | null;
+  is_public?: boolean;
+  can_write?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -27,6 +30,9 @@ export interface PresetRecord {
   use_two_rays: boolean;
   antenna_type: "Omni" | "Ellipse" | "Cardio" | "Yagi";
   is_builtin: boolean;
+  owner_id?: number | null;
+  is_public?: boolean;
+  can_write?: boolean;
 }
 
 export interface ProfilePoint {
@@ -121,6 +127,9 @@ export interface LinkRecord {
   freq_mhz: number;
   params: Record<string, unknown>;
   result: LinkResultData;
+  owner_id?: number | null;
+  is_public?: boolean;
+  can_write?: boolean;
 }
 
 export interface CoverageRecord {
@@ -145,6 +154,9 @@ export interface CoverageRecord {
   weak_area_km2: number;
   strong_area_km2: number;
   total_area_km2: number;
+  owner_id?: number | null;
+  is_public?: boolean;
+  can_write?: boolean;
   created_at: string;
 }
 
@@ -231,6 +243,9 @@ export interface CombinedCoverageRecord {
   strong_color: string;
   opacity: number;
   grid_relpath: string;
+  owner_id?: number | null;
+  is_public?: boolean;
+  can_write?: boolean;
   created_at: string;
 }
 
@@ -248,6 +263,9 @@ export interface AntennaRecord {
   max_atten_db: number;
   warnings: string[];
   original_filename: string;
+  owner_id?: number | null;
+  is_public?: boolean;
+  can_write?: boolean;
   created_at: string;
 }
 
@@ -324,6 +342,7 @@ export interface MeshMonitorConfig extends MeshMonitorTokenStatus {
   group_mode: MeshMonitorGroupMode;
   sync_interval_min: number;
   timeout_s: number;
+  publish_public_sites?: boolean;
   updated_at: string | null;
 }
 
@@ -401,4 +420,55 @@ export interface MeshMonitorLinkRecord {
   manual_description: boolean;
   ignored: boolean;
   created_at: string;
+}
+
+export type AuthMode = "local" | "multiuser";
+export type UserRole = "admin" | "user";
+export type UserStatus = "pending" | "active" | "disabled" | "rejected";
+export type ResolutionKey = "rapida" | "media" | "alta" | "ultra" | "maxima";
+
+export interface AuthUser {
+  id: number;
+  username: string;
+  display_name: string;
+  email: string;
+  role: UserRole;
+  status: UserStatus;
+  home_site_id: number | null;
+  created_at: string;
+  approved_at: string | null;
+  last_login_at: string | null;
+  csrf_token?: string;
+}
+
+export interface AuthMeResponse {
+  auth_mode: AuthMode;
+  needs_bootstrap: boolean;
+  authenticated: boolean;
+  user: AuthUser | null;
+  user_max_resolution?: ResolutionKey;
+  max_user_resolution: ResolutionKey | null;
+  pending_users_count: number;
+}
+
+export interface AdminAuditEntry {
+  id: number;
+  actor_user_id: number | null;
+  actor_username: string | null;
+  action: string;
+  target_type: string | null;
+  target_id: number | null;
+  detail: Record<string, unknown> | string | null;
+  ip: string | null;
+  created_at: string;
+}
+
+export interface AuthCapabilities {
+  authMode: AuthMode;
+  isMultiuser: boolean;
+  authenticated: boolean;
+  isAdmin: boolean;
+  maxUserResolution: ResolutionKey | null;
+  pendingUsersCount: number;
+  user: AuthUser | null;
 }

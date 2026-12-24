@@ -289,6 +289,7 @@ CREATE TABLE IF NOT EXISTS meshmonitor_config (
     group_mode TEXT NOT NULL DEFAULT 'single',
     sync_interval_min INTEGER NOT NULL DEFAULT 0,
     timeout_s REAL NOT NULL DEFAULT 10.0,
+    publish_public_sites INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL
 );
 
@@ -491,6 +492,10 @@ class Database:
                 if "is_public" not in t_cols:
                     conn.execute(f"ALTER TABLE {tbl} ADD COLUMN is_public INTEGER NOT NULL DEFAULT 0")
                 conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{tbl}_owner_public ON {tbl}(owner_id, is_public)")
+            # Migração aditiva Marco 10 (B3): publish_public_sites em meshmonitor_config
+            mm_cols = {row["name"] for row in conn.execute("PRAGMA table_info(meshmonitor_config)").fetchall()}
+            if mm_cols and "publish_public_sites" not in mm_cols:
+                conn.execute("ALTER TABLE meshmonitor_config ADD COLUMN publish_public_sites INTEGER NOT NULL DEFAULT 0")
 
             if auth_mode == "local":
                 local_row = conn.execute("SELECT id FROM users WHERE username = 'local'").fetchone()
@@ -1392,6 +1397,7 @@ class Database:
             "group_mode": "single",
             "sync_interval_min": 0,
             "timeout_s": 10.0,
+            "publish_public_sites": False,
             "updated_at": None,
         }
 
@@ -1413,6 +1419,7 @@ class Database:
             "group_mode": row["group_mode"],
             "sync_interval_min": int(row["sync_interval_min"]),
             "timeout_s": float(row["timeout_s"]),
+            "publish_public_sites": bool(row["publish_public_sites"]) if "publish_public_sites" in row.keys() else False,
             "updated_at": row["updated_at"],
         }
 
@@ -1426,8 +1433,8 @@ class Database:
                 INSERT INTO meshmonitor_config (
                     id, base_url, source_id, active_only, since_days, min_precision_bits,
                     skip_mobile, skip_ignored, skip_hidden, skip_meshcore,
-                    group_mode, sync_interval_min, timeout_s, updated_at
-                ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    group_mode, sync_interval_min, timeout_s, publish_public_sites, updated_at
+                ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     base_url=excluded.base_url,
                     source_id=excluded.source_id,
@@ -1441,6 +1448,7 @@ class Database:
                     group_mode=excluded.group_mode,
                     sync_interval_min=excluded.sync_interval_min,
                     timeout_s=excluded.timeout_s,
+                    publish_public_sites=excluded.publish_public_sites,
                     updated_at=excluded.updated_at
                 """,
                 (
@@ -1456,6 +1464,7 @@ class Database:
                     str(merged["group_mode"]),
                     int(merged["sync_interval_min"]),
                     float(merged["timeout_s"]),
+                    1 if merged.get("publish_public_sites") else 0,
                     now,
                 ),
             )
@@ -1616,6 +1625,7 @@ class Database:
         operations: list[dict[str, Any]],
         *,
         owner_id: int | None = None,
+        publish_public_sites: bool = False,
     ) -> dict[str, int]:
         """Aplica operações planejadas em transação única BEGIN IMMEDIATE sem I/O externo (R3)."""
         now = _now_iso()
@@ -1631,7 +1641,7 @@ class Database:
                             """
                             INSERT INTO sites (
                                 name, lat, lon, elevation_m, group_name, description, zoom, is_home, owner_id, is_public, created_at, updated_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, 15, 0, ?, 0, ?, ?)
+                            ) VALUES (?, ?, ?, ?, ?, ?, 15, 0, ?, ?, ?, ?)
                             """,
                             (
                                 op["name"],
@@ -1641,6 +1651,7 @@ class Database:
                                 op["group_name"],
                                 op["description"],
                                 owner_id,
+                                1 if publish_public_sites else 0,
                                 now,
                                 now,
                             ),
@@ -1791,6 +1802,11 @@ class Database:
     def count_users(self) -> int:
         with self._connect() as conn:
             row = conn.execute("SELECT COUNT(*) AS n FROM users").fetchone()
+        return int(row["n"]) if row else 0
+
+    def count_pending_users(self) -> int:
+        with self._connect() as conn:
+            row = conn.execute("SELECT COUNT(*) AS n FROM users WHERE status = 'pending'").fetchone()
         return int(row["n"]) if row else 0
 
     def count_active_admins(self) -> int:

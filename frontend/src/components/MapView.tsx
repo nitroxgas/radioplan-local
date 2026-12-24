@@ -233,7 +233,7 @@ export const MapView = forwardRef<MapViewHandle, MapViewProps>(function MapView(
         callbacksRef.current.onSiteClick(s);
       });
 
-      const marker = new maplibregl.Marker({ element: el, draggable: true })
+      const marker = new maplibregl.Marker({ element: el, draggable: s.can_write !== false })
         .setLngLat([s.lon, s.lat])
         .addTo(map);
       marker.on("dragend", () => {

@@ -452,6 +452,7 @@ class MeshMonitorConfigIn(BaseModel):
     group_mode: Literal["single", "by_role"] | None = None
     sync_interval_min: int | None = Field(default=None, ge=0, le=10080)
     timeout_s: float | None = Field(default=None, ge=1.0, le=60.0)
+    publish_public_sites: bool | None = None
 
     @field_validator("base_url")
     @classmethod
@@ -652,8 +653,13 @@ def create_app(
             hdrs["Cache-Control"] = "private, no-store"
         return hdrs
 
+    def _with_can_write(user: dict[str, Any] | None, resource: dict[str, Any]) -> dict[str, Any]:
+        out = dict(resource)
+        out["can_write"] = can_write(user, out)
+        return out
+
     def _apply_site_home(site: dict[str, Any], user: dict[str, Any] | None, admin_home_id: int | None = None) -> dict[str, Any]:
-        s_out = dict(site)
+        s_out = _with_can_write(user, site)
         if user is not None:
             s_out["is_home"] = (user.get("home_site_id") == s_out["id"])
         else:
@@ -676,20 +682,26 @@ def create_app(
     @app.get("/api/auth/me")
     def auth_me(user: dict[str, Any] | None = Depends(_resolve_current_user)) -> dict[str, Any]:
         needs_boot = eff_auth_mode == "multiuser" and db.count_users() == 0
+        eff_max_res = resolve_user_max_resolution()
         if user is None:
             return {
                 "auth_mode": eff_auth_mode,
                 "needs_bootstrap": needs_boot,
                 "authenticated": False,
                 "user": None,
-                "user_max_resolution": resolve_user_max_resolution(),
+                "user_max_resolution": eff_max_res,
+                "max_user_resolution": eff_max_res,
+                "pending_users_count": 0,
             }
+        user_is_admin = is_admin(user)
         return {
             "auth_mode": eff_auth_mode,
             "needs_bootstrap": False,
             "authenticated": True,
             "user": sanitize_user(user, csrf_token=user.get("_csrf_token")),
-            "user_max_resolution": resolve_user_max_resolution(),
+            "user_max_resolution": eff_max_res,
+            "max_user_resolution": None if (eff_auth_mode == "local" or user_is_admin) else eff_max_res,
+            "pending_users_count": db.count_pending_users() if user_is_admin else 0,
         }
 
     @app.post("/api/auth/bootstrap", status_code=201)
@@ -725,6 +737,11 @@ def create_app(
 
     @app.post("/api/auth/register", status_code=201)
     def auth_register(body: AuthRegisterIn, request: Request) -> dict[str, Any]:
+        if eff_auth_mode == "multiuser" and db.count_users() == 0:
+            raise HTTPException(
+                status_code=409,
+                detail="crie primeiro a conta de administrador inicial (bootstrap)",
+            )
         try:
             username = normalize_username(body.username)
             validate_password(body.password)
@@ -1133,7 +1150,7 @@ def create_app(
     # ------------------------------------------------------------ Presets
     @app.get("/api/presets")
     def list_presets(user: dict[str, Any] | None = Depends(_resolve_current_user)) -> list[dict[str, Any]]:
-        return [p for p in db.list_presets() if can_read(user, p)]
+        return [_with_can_write(user, p) for p in db.list_presets() if can_read(user, p)]
 
     @app.post("/api/presets", status_code=201)
     def create_preset(body: PresetIn, user: dict[str, Any] = Depends(_require_user)) -> dict[str, Any]:
@@ -1142,7 +1159,7 @@ def create_app(
         data["owner_id"] = int(user["id"])
         data["is_public"] = bool(body.is_public) if is_admin(user) else False
         try:
-            return db.create_preset(data)
+            return _with_can_write(user, db.create_preset(data))
         except sqlite3.IntegrityError as exc:
             raise HTTPException(status_code=409, detail="já existe preset com esse nome") from exc
 
@@ -1162,7 +1179,7 @@ def create_app(
             raise HTTPException(status_code=409, detail="já existe preset com esse nome") from exc
         if not preset:
             raise HTTPException(status_code=404, detail="preset não encontrado")
-        return preset
+        return _with_can_write(user, preset)
 
     @app.delete("/api/presets/{preset_id}")
     def delete_preset(preset_id: int, user: dict[str, Any] = Depends(_require_user)) -> dict[str, Any]:
@@ -1342,7 +1359,7 @@ def create_app(
         freq_max: float | None = None,
         user: dict[str, Any] | None = Depends(_resolve_current_user),
     ) -> list[dict[str, Any]]:
-        links = [lk for lk in db.list_links(q=q, freq_min=freq_min, freq_max=freq_max) if can_read(user, lk)]
+        links = [_with_can_write(user, lk) for lk in db.list_links(q=q, freq_min=freq_min, freq_max=freq_max) if can_read(user, lk)]
         for lk in links:
             _ensure_link_verdict(lk)
         return links
@@ -1352,7 +1369,7 @@ def create_app(
         _enforce_is_public_write(user, body.is_public)
         result, meta = _run_link(body, viewer=user, enforce_fk_access=True)
         summary = {k: v for k, v in result.items() if k != "profile"}
-        return _ensure_link_verdict(db.create_link({
+        return _with_can_write(user, _ensure_link_verdict(db.create_link({
             "name": body.name,
             "description": body.description,
             "tx_site_id": body.tx_site_id,
@@ -1372,7 +1389,7 @@ def create_app(
             "result": summary,
             "owner_id": int(user["id"]),
             "is_public": bool(body.is_public) if is_admin(user) else False,
-        }))
+        })))
 
     @app.post("/api/links/export.pdf")
     def export_link_pdf_ad_hoc(body: LinkPdfIn, user: dict[str, Any] = Depends(_require_user)) -> Response:
@@ -1407,7 +1424,7 @@ def create_app(
         link = db.get_link(link_id)
         if not link or not can_read(user, link):
             raise HTTPException(status_code=404, detail="enlace não encontrado")
-        return _ensure_link_verdict(link)
+        return _with_can_write(user, _ensure_link_verdict(link))
 
     @app.put("/api/links/{link_id}")
     def update_link(link_id: int, body: LinkSaveIn, user: dict[str, Any] = Depends(_require_user)) -> dict[str, Any]:
@@ -1438,7 +1455,7 @@ def create_app(
             "is_public": body.is_public,
         }))
         assert updated is not None
-        return updated
+        return _with_can_write(user, updated)
 
     @app.delete("/api/links/{link_id}")
     def delete_link(link_id: int, user: dict[str, Any] = Depends(_require_user)) -> dict[str, Any]:
@@ -1588,7 +1605,7 @@ def create_app(
                 status_code=422,
                 detail="min_freq_mhz deve ser menor ou igual a max_freq_mhz",
             )
-        return [c for c in db.list_coverages(q=q, min_freq_mhz=min_freq_mhz, max_freq_mhz=max_freq_mhz) if can_read(user, c)]
+        return [_with_can_write(user, c) for c in db.list_coverages(q=q, min_freq_mhz=min_freq_mhz, max_freq_mhz=max_freq_mhz) if can_read(user, c)]
 
     # ------------------------------------------------------------ Combined Coverages (C1–C5, registradas ANTES de /{coverage_id})
     def _safe_combined_grid(
@@ -1691,7 +1708,7 @@ def create_app(
         if eff_pub:
             _check_combined_public_components(unique_ids)
         comb_name = (body.name or "").strip() or f"Combinação ({len(unique_ids)} coberturas)"
-        return db.create_combined_coverage({
+        return _with_can_write(user, db.create_combined_coverage({
             "owner_id": int(user["id"]),
             "is_public": eff_pub,
             "name": comb_name,
@@ -1713,13 +1730,13 @@ def create_app(
             "strong_color": body.strong_color,
             "opacity": body.opacity,
             "grid_relpath": f"{folder_name}/combined_grid.npz",
-        })
+        }))
 
     @app.get("/api/coverages/combined")
     def list_combined_coverages(
         user: dict[str, Any] | None = Depends(_resolve_current_user),
     ) -> list[dict[str, Any]]:
-        return [c for c in db.list_combined_coverages() if can_read(user, c)]
+        return [_with_can_write(user, c) for c in db.list_combined_coverages() if can_read(user, c)]
 
     @app.get("/api/coverages/combined/{combined_id}")
     def get_combined_coverage(
@@ -1729,7 +1746,7 @@ def create_app(
         comb = db.get_combined_coverage(combined_id)
         if not comb or not can_read(user, comb):
             raise HTTPException(status_code=404, detail="cobertura combinada não encontrada")
-        return comb
+        return _with_can_write(user, comb)
 
     @app.delete("/api/coverages/combined/{combined_id}")
     def delete_combined_coverage(
@@ -1814,7 +1831,7 @@ def create_app(
         updated = db.patch_combined_coverage(combined_id, name=body.name, mode=body.mode, is_public=body.is_public)
         if not updated:
             raise HTTPException(status_code=404, detail="cobertura combinada não encontrada")
-        return updated
+        return _with_can_write(user, updated)
 
     @app.put("/api/coverages/combined/{combined_id}")
     def put_combined_coverage(
@@ -1903,7 +1920,7 @@ def create_app(
             old_folder = (base / Path(old_grid_rel).parent).resolve()
             if old_folder != base and old_folder != final_dir.resolve() and old_folder.is_relative_to(base):
                 shutil.rmtree(old_folder, ignore_errors=True)
-        return updated
+        return _with_can_write(user, updated)
 
     def _export_combined_pdf(
         combined_id: int,
@@ -1999,7 +2016,7 @@ def create_app(
         cov = db.get_coverage(coverage_id)
         if not cov or not can_read(user, cov):
             raise HTTPException(status_code=404, detail="cobertura não encontrada")
-        return cov
+        return _with_can_write(user, cov)
 
     @app.delete("/api/coverages/{coverage_id}")
     def delete_coverage(
@@ -2094,7 +2111,7 @@ def create_app(
         updated = db.patch_coverage(coverage_id, name=body.name, description=body.description, is_public=body.is_public)
         if not updated:
             raise HTTPException(status_code=404, detail="cobertura não encontrada")
-        return updated
+        return _with_can_write(user, updated)
 
     def _export_coverage_pdf(
         coverage_id: int,
@@ -2207,7 +2224,7 @@ def create_app(
 
     @app.get("/api/antennas")
     def list_antennas(user: dict[str, Any] | None = Depends(_resolve_current_user)) -> list[dict[str, Any]]:
-        return [a for a in db.list_antennas() if can_read(user, a)]
+        return [_with_can_write(user, a) for a in db.list_antennas() if can_read(user, a)]
 
     @app.post("/api/antennas/upload", status_code=201)
     async def upload_antenna(
@@ -2227,14 +2244,14 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         final_name = (name or "").strip() or Path(parsed["original_filename"]).stem or "Antena .ant"
-        return db.create_antenna({
+        return _with_can_write(user, db.create_antenna({
             **parsed,
             "name": final_name,
             "description": description,
             "nominal_gain_dbi": float(nominal_gain_dbi),
             "owner_id": int(user["id"]),
             "is_public": bool(is_public) if is_admin(user) else False,
-        })
+        }))
 
     @app.get("/api/antennas/{antenna_id:int}")
     def get_antenna(
@@ -2244,7 +2261,7 @@ def create_app(
         ant = db.get_antenna(antenna_id)
         if not ant or not can_read(user, ant):
             raise HTTPException(status_code=404, detail="antena não encontrada")
-        return ant
+        return _with_can_write(user, ant)
 
     @app.patch("/api/antennas/{antenna_id:int}")
     def patch_antenna(
@@ -2259,7 +2276,7 @@ def create_app(
         ant = db.update_antenna(antenna_id, body.model_dump(exclude_unset=True))
         if not ant:
             raise HTTPException(status_code=404, detail="antena não encontrada")
-        return ant
+        return _with_can_write(user, ant)
 
     @app.delete("/api/antennas/{antenna_id:int}")
     def delete_antenna(

@@ -1,17 +1,19 @@
 import { useMemo, useState } from "react";
 import { Upload, Download, Trash2, Save, AlertTriangle } from "lucide-react";
 import { api } from "../lib/api";
-import type { AntennaRecord, BuiltinAntennaRecord } from "../types";
+import type { AntennaRecord, AuthCapabilities, BuiltinAntennaRecord } from "../types";
+import { VisibilityControl } from "./VisibilityControl";
 import { AntennaPolar2D } from "./AntennaPolar2D";
 import { AntennaPattern3D } from "./AntennaPattern3D";
 
 interface AntennasTabProps {
+  auth: AuthCapabilities;
   antennas: AntennaRecord[];
   builtins: BuiltinAntennaRecord[];
   onRefreshAntennas: () => Promise<void>;
 }
 
-export function AntennasTab({ antennas, builtins, onRefreshAntennas }: AntennasTabProps) {
+export function AntennasTab({ auth, antennas, builtins, onRefreshAntennas }: AntennasTabProps) {
   const [selectedKey, setSelectedKey] = useState<string>(
     antennas.length > 0 ? "custom:" + antennas[0].id : "builtin:yagi"
   );
@@ -96,6 +98,7 @@ export function AntennasTab({ antennas, builtins, onRefreshAntennas }: AntennasT
   return (
     <div className="flex flex-col gap-3 p-3 text-xs">
       {/* Upload drag-and-drop de .ant */}
+      {auth.authenticated && (
       <div
         onDragOver={(e) => { e.preventDefault(); setDragActive(true); }}
         onDragLeave={() => setDragActive(false)}
@@ -151,6 +154,7 @@ export function AntennasTab({ antennas, builtins, onRefreshAntennas }: AntennasT
         </div>
         {uploadErr && <div className="mt-1 text-[11px] text-red-400">{uploadErr}</div>}
       </div>
+      )}
 
       {/* Visualizador 2D + 3D da antena selecionada */}
       {activeItem && (
@@ -248,7 +252,7 @@ export function AntennasTab({ antennas, builtins, onRefreshAntennas }: AntennasT
           )}
 
           {/* Edição inline para antenas customizadas */}
-          {activeItem.kind === "custom" && (
+          {activeItem.kind === "custom" && auth.authenticated && activeItem.data.can_write !== false && (
             <div className="mt-1 space-y-1.5 border-t border-slate-800 pt-2">
               <div className="text-[10px] font-semibold text-slate-300">Editar metadados</div>
               <div className="grid grid-cols-3 gap-1">
@@ -305,19 +309,32 @@ export function AntennasTab({ antennas, builtins, onRefreshAntennas }: AntennasT
                     {a.nominal_gain_dbi} dBi • HPBW {a.hpbw_h_deg.toFixed(0)}° • F/B {a.front_to_back_db.toFixed(1)} dB
                   </div>
                 </div>
-                <button
-                  type="button"
-                  title="Excluir antena"
-                  onClick={async (e) => {
-                    e.stopPropagation();
-                    await api.deleteAntenna(a.id);
-                    if (selectedKey === "custom:" + a.id) setSelectedKey("builtin:yagi");
-                    await onRefreshAntennas();
-                  }}
-                  className="rounded p-1 text-slate-400 hover:text-red-400"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+                <div className="flex items-center gap-1">
+                  <VisibilityControl
+                    auth={auth}
+                    isPublic={a.is_public}
+                    onToggle={async (nextPub) => {
+                      await api.patchAntenna(a.id, { is_public: nextPub });
+                      await onRefreshAntennas();
+                    }}
+                    onError={(m) => setUploadErr(m)}
+                  />
+                  {auth.authenticated && a.can_write !== false && (
+                    <button
+                      type="button"
+                      title="Excluir antena"
+                      onClick={async (e) => {
+                        e.stopPropagation();
+                        await api.deleteAntenna(a.id);
+                        if (selectedKey === "custom:" + a.id) setSelectedKey("builtin:yagi");
+                        await onRefreshAntennas();
+                      }}
+                      className="rounded p-1 text-slate-400 hover:text-red-400"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
           </div>

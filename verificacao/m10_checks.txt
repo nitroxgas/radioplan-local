@@ -1,0 +1,65 @@
+=== HEAD ===
+31b5a23
+=== PROTECTED FILES DIFF (must be empty) ===
+=== start.bat CRLF CHECK ===
+start.bat: 65/65 CRLF
+=== ZERO dist/ ===
+OK: zero dist/
+=== VERIFICACAO FILES (zero png/pdf) ===
+-rw-r--r-- 1 box box  192 Dec 24 20:02 verificacao/m10_checks.txt
+-rw-r--r-- 1 box box 2972 Dec 24 20:02 verificacao/m10_frontend_units_build.txt
+-rw-r--r-- 1 box box 8939 Dec 24 19:54 verificacao/m10_pytest_offline.txt
+-rw-r--r-- 1 box box  649 Dec 24 20:02 verificacao/m10_smoke_cdp.txt
+OK: zero binarios em verificacao/
+=== ZERO localStorage/sessionStorage em frontend/src ===
+OK: zero localStorage/sessionStorage
+=== ORPHAN PROCESSES CHECK ===
+OK: zero processos orfaos
+=== GIT STATUS ===
+ M backend/radioplan/api.py
+ M backend/radioplan/db.py
+ M backend/radioplan/meshmonitor.py
+ D backend/radioplan/static_app/assets/index-Bnrskz93.js
+ D backend/radioplan/static_app/assets/index-CGwGuva1.css
+ M backend/radioplan/static_app/index.html
+ M frontend/src/App.tsx
+ M frontend/src/components/AntennasTab.tsx
+ M frontend/src/components/CombineCoveragePanel.tsx
+ M frontend/src/components/CoverageTab.tsx
+ M frontend/src/components/LinksTab.tsx
+ M frontend/src/components/MapView.tsx
+ M frontend/src/components/MeshMonitorModal.tsx
+ M frontend/src/components/SitesTab.tsx
+ M frontend/src/lib/api.ts
+ M frontend/src/types.ts
+?? DECISAO_MARCO10.md
+?? backend/radioplan/static_app/assets/index-N_LJUGL_.js
+?? backend/radioplan/static_app/assets/index-yTexdXA8.css
+?? frontend/src/components/AdminModal.tsx
+?? frontend/src/components/AuthModals.tsx
+?? frontend/src/components/VisibilityControl.tsx
+?? frontend/src/lib/authHelpers.test.ts
+?? frontend/src/lib/authHelpers.ts
+?? tests/test_marco10_offline.py
+?? verificacao/m10_checks.txt
+?? verificacao/m10_frontend_units_build.txt
+?? verificacao/m10_pytest_offline.txt
+?? verificacao/m10_smoke_cdp.txt
+=== GIT DIFF STAT ===
+ backend/radioplan/api.py                           |   67 +-
+ backend/radioplan/db.py                            |   22 +-
+ backend/radioplan/meshmonitor.py                   |    7 +-
+ .../radioplan/static_app/assets/index-Bnrskz93.js  | 1036 --------------------
+ .../radioplan/static_app/assets/index-CGwGuva1.css |    1 -
+ backend/radioplan/static_app/index.html            |    4 +-
+ frontend/src/App.tsx                               |  230 ++++-
+ frontend/src/components/AntennasTab.tsx            |   49 +-
+ frontend/src/components/CombineCoveragePanel.tsx   |   86 +-
+ frontend/src/components/CoverageTab.tsx            |  158 +--
+ frontend/src/components/LinksTab.tsx               |   83 +-
+ frontend/src/components/MapView.tsx                |    2 +-
+ frontend/src/components/MeshMonitorModal.tsx       |    9 +
+ frontend/src/components/SitesTab.tsx               |  181 ++--
+ frontend/src/lib/api.ts                            |  154 ++-
+ frontend/src/types.ts                              |   70 ++
+ 16 files changed, 856 insertions(+), 1303 deletions(-)

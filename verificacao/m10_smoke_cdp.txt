@@ -1,0 +1,11 @@
+=== [1/2] SMOKE MODO LOCAL ===
+LOCAL PASS: zero UI de auth, console_error=0, pageerror=0, 5xx=0, 401=0
+=== [2/2] SMOKE MODO MULTIUSER ===
+  (a) Bootstrap via UI: PASS
+  (b) Admin criou site público + toggle visível: PASS
+  (c) Logout (B1) + Visitante anônimo (B2: 0 chamadas 401, somente leitura, badge Público): PASS
+  (d) Auto-cadastro pending via UI: PASS
+  (e) Admin login, badge=1, aprovação 1-clique no painel Admin e logout: PASS
+  (f) Operador1: badge Público (B5), criou site privado, Ultra/Máxima disabled (B4), storage=0/0 (B6): PASS
+MULTIUSER PASS: console_error=0, pageerror=0, 5xx=0, anon_401=0
+=== ALL SMOKE CHECKS PASSED ===

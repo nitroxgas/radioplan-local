@@ -13,7 +13,8 @@ import {
   uvToDbm,
   wattsToDbm,
 } from "../lib/rfUnits";
-import type { AntennaRecord, LinkRecord, LinkResultData, PresetRecord, ProfilePoint, SiteRecord } from "../types";
+import type { AntennaRecord, AuthCapabilities, LinkRecord, LinkResultData, PresetRecord, ProfilePoint, SiteRecord } from "../types";
+import { VisibilityControl } from "./VisibilityControl";
 import { ProfileChart } from "./ProfileChart";
 
 export interface ExternalLinkSeed {
@@ -28,6 +29,7 @@ export interface ExternalLinkSeed {
 }
 
 interface LinksTabProps {
+  auth: AuthCapabilities;
   sites: SiteRecord[];
   presets: PresetRecord[];
   savedLinks: LinkRecord[];
@@ -43,6 +45,7 @@ interface LinksTabProps {
 }
 
 export function LinksTab({
+  auth,
   sites,
   presets,
   savedLinks,
@@ -217,6 +220,11 @@ export function LinksTab({
 
   // Recálculo ao vivo com debounce 150ms + AbortController + requestId monotônico (F5)
   useEffect(() => {
+    if (!auth.authenticated) {
+      abortRef.current?.abort();
+      setCalculating(false);
+      return;
+    }
     const payload = buildPayload();
     if (!payload) {
       abortRef.current?.abort();
@@ -372,7 +380,7 @@ export function LinksTab({
         }
       }
       const blob = editingLinkId !== null
-        ? await api.exportSavedLinkPdf(editingLinkId, mapImageBase64)
+        ? await api.exportSavedLinkPdf(editingLinkId, mapImageBase64, !auth.authenticated)
         : await api.exportLinkPdf({
             ...payload,
             name: linkName.trim() || "Enlace Ponto-a-Ponto",
@@ -439,6 +447,17 @@ export function LinksTab({
                 {p.name}
               </button>
               {!p.is_builtin && (
+                <VisibilityControl
+                  auth={auth}
+                  isPublic={p.is_public}
+                  onToggle={async (nextPub) => {
+                    await api.updatePreset(p.id, { is_public: nextPub });
+                    await onRefreshPresets();
+                  }}
+                  onError={(m) => setPresetMsg(m)}
+                />
+              )}
+              {!p.is_builtin && auth.authenticated && p.can_write !== false && (
                 <button
                   type="button"
                   onClick={async () => {
@@ -656,6 +675,7 @@ export function LinksTab({
             </button>
           </div>
         )}
+        {auth.authenticated && (
         <div className="col-span-2 flex flex-wrap gap-1.5">
           <button
             type="button"
@@ -682,6 +702,7 @@ export function LinksTab({
             <FileText className="h-3.5 w-3.5" /> {exportingPdf ? "PDF..." : "Baixar PDF"}
           </button>
         </div>
+        )}
       </div>
 
       {calculating && <div className="text-[11px] text-sky-400">Calculando enlace...</div>}
@@ -817,26 +838,48 @@ export function LinksTab({
                 </div>
               </div>
               <div className="flex items-center gap-0.5">
-                <button
-                  type="button"
-                  title="Editar enlace"
-                  onClick={() => handleStartEditLink(lk)}
-                  className="rounded p-1 text-slate-400 hover:text-sky-400"
-                >
-                  <Pencil className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  title="Excluir enlace"
-                  onClick={async () => {
-                    await api.deleteLink(lk.id);
-                    if (editingLinkId === lk.id) handleCancelEditLink();
+                <VisibilityControl
+                  auth={auth}
+                  isPublic={lk.is_public}
+                  onToggle={async (nextPub) => {
+                    const p = lk.params || {};
+                    await api.updateLink(lk.id, {
+                      ...p,
+                      name: lk.name,
+                      description: lk.description || "",
+                      tx_site_id: lk.tx_site_id,
+                      rx_site_id: lk.rx_site_id,
+                      freq_mhz: lk.freq_mhz,
+                      is_public: nextPub,
+                    });
                     await onRefreshLinks();
                   }}
-                  className="rounded p-1 text-slate-400 hover:text-red-400"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+                  onError={(m) => setCalcErr(m)}
+                />
+                {auth.authenticated && lk.can_write !== false && (
+                  <>
+                    <button
+                      type="button"
+                      title="Editar enlace"
+                      onClick={() => handleStartEditLink(lk)}
+                      className="rounded p-1 text-slate-400 hover:text-sky-400"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Excluir enlace"
+                      onClick={async () => {
+                        await api.deleteLink(lk.id);
+                        if (editingLinkId === lk.id) handleCancelEditLink();
+                        await onRefreshLinks();
+                      }}
+                      className="rounded p-1 text-slate-400 hover:text-red-400"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           ))}

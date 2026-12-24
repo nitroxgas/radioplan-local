@@ -1,5 +1,9 @@
 import type {
+  AdminAuditEntry,
   AntennaRecord,
+  AuthMeResponse,
+  AuthUser,
+  UserRole,
   BuiltinAntennaRecord,
   CombinedCoverageMode,
   CombinedCoverageRecord,
@@ -22,9 +26,21 @@ import type {
   MeshMonitorTokenStatus,
 } from "../types";
 
+let _onUnauthorized: (() => void) | null = null;
+export function setOnUnauthorized(cb: (() => void) | null) {
+  _onUnauthorized = cb;
+}
+
+function maybeNotifyUnauthorized(url: string, status: number) {
+  if (status === 401 && _onUnauthorized && !url.startsWith("/api/auth/")) {
+    _onUnauthorized();
+  }
+}
+
 async function reqBlob(url: string, init?: RequestInit): Promise<Blob> {
-  const res = await fetch(url, init);
+  const res = await fetch(url, { credentials: "same-origin", ...init });
   if (!res.ok) {
+    maybeNotifyUnauthorized(url, res.status);
     let detail = `HTTP ${res.status}`;
     try {
       const data = await res.json();
@@ -38,8 +54,9 @@ async function reqBlob(url: string, init?: RequestInit): Promise<Blob> {
 }
 
 async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, init);
+  const res = await fetch(url, { credentials: "same-origin", ...init });
   if (!res.ok) {
+    maybeNotifyUnauthorized(url, res.status);
     let detail = `HTTP ${res.status}`;
     try {
       const body = await res.json();
@@ -55,6 +72,82 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  // Auth & Admin (Marco 9 / Marco 10)
+  authMe: () => reqJson<AuthMeResponse>("/api/auth/me"),
+
+  authBootstrap: (body: { username: string; password: string; display_name?: string; email?: string }) =>
+    reqJson<{ user: AuthUser }>("/api/auth/bootstrap", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  authRegister: (body: { username: string; password: string; display_name?: string; email?: string }) =>
+    reqJson<{ user: AuthUser; detail: string }>("/api/auth/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  authLogin: (body: { username: string; password: string }) =>
+    reqJson<{ user: AuthUser }>("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  authLogout: () => reqJson<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
+
+  authChangePassword: (body: { current_password: string; new_password: string }) =>
+    reqJson<{ ok: boolean }>("/api/auth/change-password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  authResetPassword: (body: { username: string; code: string; new_password: string }) =>
+    reqJson<{ ok: boolean }>("/api/auth/reset-password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  adminListUsers: async (status?: string): Promise<AuthUser[]> => {
+    const res = await reqJson<{ users: AuthUser[]; pending_count: number }>("/api/admin/users");
+    const list = res.users ?? [];
+    return status ? list.filter((u) => u.status === status) : list;
+  },
+
+  adminApproveUser: (id: number) =>
+    reqJson<AuthUser>(`/api/admin/users/${id}/approve`, { method: "POST" }),
+
+  adminRejectUser: (id: number) =>
+    reqJson<AuthUser>(`/api/admin/users/${id}/reject`, { method: "POST" }),
+
+  adminDisableUser: (id: number) =>
+    reqJson<AuthUser>(`/api/admin/users/${id}/disable`, { method: "POST" }),
+
+  adminEnableUser: (id: number) =>
+    reqJson<AuthUser>(`/api/admin/users/${id}/enable`, { method: "POST" }),
+
+  adminSetUserRole: (id: number, role: UserRole) =>
+    reqJson<AuthUser>(`/api/admin/users/${id}/role`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ role }),
+    }),
+
+  adminCreateResetCode: (id: number) =>
+    reqJson<{ user_id: number; username: string; code: string; expires_at: string }>(
+      `/api/admin/users/${id}/reset-code`,
+      { method: "POST" }
+    ),
+
+  adminListAudit: async (limit = 100): Promise<AdminAuditEntry[]> => {
+    const res = await reqJson<{ items: AdminAuditEntry[] }>(`/api/admin/audit?limit=${limit}`);
+    return res.items ?? [];
+  },
+
   health: () => reqJson<HealthData>("/api/health"),
 
   parseCoords: (q: string) =>
@@ -113,6 +206,13 @@ export const api = {
   createPreset: (body: Record<string, unknown>) =>
     reqJson<PresetRecord>("/api/presets", {
       method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  updatePreset: (id: number, body: Record<string, unknown>) =>
+    reqJson<PresetRecord>(`/api/presets/${id}`, {
+      method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }),
@@ -212,7 +312,7 @@ export const api = {
     return reqJson<AntennaRecord>("/api/antennas/upload", { method: "POST", body: fd });
   },
 
-  patchAntenna: (id: number, body: { name?: string; description?: string; nominal_gain_dbi?: number }) =>
+  patchAntenna: (id: number, body: { name?: string; description?: string; nominal_gain_dbi?: number; is_public?: boolean }) =>
     reqJson<AntennaRecord>(`/api/antennas/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -235,7 +335,7 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  patchCoverage: (id: number, body: { name?: string; description?: string }) =>
+  patchCoverage: (id: number, body: { name?: string; description?: string; is_public?: boolean }) =>
     reqJson<CoverageRecord>(`/api/coverages/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -259,26 +359,30 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  patchCombinedCoverage: (id: number, body: { name?: string; mode?: CombinedCoverageMode }) =>
+  patchCombinedCoverage: (id: number, body: { name?: string; mode?: CombinedCoverageMode; is_public?: boolean }) =>
     reqJson<CombinedCoverageRecord>(`/api/coverages/combined/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }),
 
-  exportCoveragePdf: (id: number, mapImageBase64?: string | null) =>
-    reqBlob(`/api/coverages/${id}/export.pdf`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ map_image_base64: mapImageBase64 || null }),
-    }),
+  exportCoveragePdf: (id: number, mapImageBase64?: string | null, useGet?: boolean) =>
+    useGet
+      ? reqBlob(`/api/coverages/${id}/export.pdf`)
+      : reqBlob(`/api/coverages/${id}/export.pdf`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ map_image_base64: mapImageBase64 || null }),
+        }),
 
-  exportCombinedPdf: (id: number, mode: CombinedCoverageMode, mapImageBase64?: string | null) =>
-    reqBlob(`/api/coverages/combined/${id}/export.pdf?mode=${mode}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode, map_image_base64: mapImageBase64 || null }),
-    }),
+  exportCombinedPdf: (id: number, mode: CombinedCoverageMode, mapImageBase64?: string | null, useGet?: boolean) =>
+    useGet
+      ? reqBlob(`/api/coverages/combined/${id}/export.pdf?mode=${mode}`)
+      : reqBlob(`/api/coverages/combined/${id}/export.pdf?mode=${mode}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode, map_image_base64: mapImageBase64 || null }),
+        }),
 
   exportLinkPdf: (body: Record<string, unknown>) =>
     reqBlob("/api/links/export.pdf", {
@@ -287,12 +391,14 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  exportSavedLinkPdf: (id: number, mapImageBase64?: string | null) =>
-    reqBlob(`/api/links/${id}/export.pdf`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ map_image_base64: mapImageBase64 || null }),
-    }),
+  exportSavedLinkPdf: (id: number, mapImageBase64?: string | null, useGet?: boolean) =>
+    useGet
+      ? reqBlob(`/api/links/${id}/export.pdf`)
+      : reqBlob(`/api/links/${id}/export.pdf`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ map_image_base64: mapImageBase64 || null }),
+        }),
 
   getCoveragePopulation: (id: number) =>
     reqJson<PopulationResponse>(`/api/coverages/${id}/population`),

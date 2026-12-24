@@ -7,8 +7,12 @@ import { sortSitesAlpha } from "../lib/siteSort";
 import { dbmToUv, dbmToWatts, formatJobStatus, formatNum, formatWatts, uvToDbm, wattsToDbm } from "../lib/rfUnits";
 import { CombineCoveragePanel } from "./CombineCoveragePanel";
 import { AntennaPolar2D } from "./AntennaPolar2D";
+import { VisibilityControl } from "./VisibilityControl";
+import { CANONICAL_RESOLUTIONS, RESOLUTION_LABELS, clampResolution, isResolutionAllowed } from "../lib/authHelpers";
 import type {
   AntennaRecord,
+  AuthCapabilities,
+  ResolutionKey,
   BuiltinAntennaRecord,
   CombinedCoverageMode,
   CombinedCoverageRecord,
@@ -22,6 +26,7 @@ import type {
 } from "../types";
 
 interface CoverageTabProps {
+  auth: AuthCapabilities;
   sites: SiteRecord[];
   presets: PresetRecord[];
   coverages: CoverageRecord[];
@@ -54,6 +59,7 @@ interface CoverageTabProps {
 }
 
 export function CoverageTab({
+  auth,
   sites,
   presets,
   coverages,
@@ -111,7 +117,11 @@ export function CoverageTab({
   const [weakColor, setWeakColor] = useState("#ffff00");
   const [strongColor, setStrongColor] = useState("#00ff00");
   const [maxRangeKm, setMaxRangeKm] = useState("15");
-  const [resolution, setResolution] = useState<"rapida" | "media" | "alta" | "ultra" | "maxima">("rapida");
+  const [resolution, setResolution] = useState<ResolutionKey>("rapida");
+
+  useEffect(() => {
+    setResolution((cur) => clampResolution(cur, auth.maxUserResolution));
+  }, [auth.maxUserResolution]);
   const [editingCoverageId, setEditingCoverageId] = useState<number | null>(null);
   const [editingCoverageName, setEditingCoverageName] = useState<string>("");
   const [exporting, setExporting] = useState<string | null>(null);
@@ -323,7 +333,7 @@ export function CoverageTab({
       } catch {
         mapB64 = null;
       }
-      const blob = await api.exportCoveragePdf(cov.id, mapB64);
+      const blob = await api.exportCoveragePdf(cov.id, mapB64, !auth.authenticated);
       downloadBlob(blob, `cobertura_${cov.id}.pdf`);
     } catch (err) {
       setFormErr(err instanceof Error ? err.message : "Erro ao exportar PDF");
@@ -333,6 +343,7 @@ export function CoverageTab({
   }
 
   async function refreshCacheStatus() {
+    if (!auth.authenticated) return;
     try {
       setCacheStatus(await api.getRegionalCacheStatus());
     } catch {
@@ -341,8 +352,13 @@ export function CoverageTab({
   }
 
   useEffect(() => {
+    if (!auth.authenticated) {
+      setCacheStatus(null);
+      return;
+    }
     void refreshCacheStatus();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [auth.authenticated]);
 
   useEffect(() => {
     let alive = true;
@@ -434,6 +450,7 @@ export function CoverageTab({
 
       {subTab === "combine" ? (
         <CombineCoveragePanel
+          auth={auth}
           coverages={coverages}
           combinedList={combinedList}
           activeCombined={activeCombined}
@@ -600,15 +617,19 @@ export function CoverageTab({
         <div>
           <label className="text-[10px] text-slate-400">Resolução</label>
           <select
+            data-testid="coverage-resolution-select"
             value={resolution}
-            onChange={(e) => setResolution(e.target.value as "rapida" | "media" | "alta" | "ultra" | "maxima")}
+            onChange={(e) => setResolution(e.target.value as ResolutionKey)}
             className="w-full rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100"
           >
-            <option value="rapida">Rápida (180×60 · ~3 s)</option>
-            <option value="media">Média (Padrão · 360×120 · ~8 s)</option>
-            <option value="alta">Alta (360×180 · ~15 s)</option>
-            <option value="ultra">Ultra (720×240 · ~40 s)</option>
-            <option value="maxima">Máxima (1080×320 · ~85 s)</option>
+            {CANONICAL_RESOLUTIONS.map((rKey) => {
+              const allowed = isResolutionAllowed(rKey, auth.maxUserResolution);
+              return (
+                <option key={rKey} value={rKey} disabled={!allowed}>
+                  {RESOLUTION_LABELS[rKey]}{!allowed ? " (somente admin)" : ""}
+                </option>
+              );
+            })}
           </select>
         </div>
         <div className="col-span-2 flex items-center gap-3">
@@ -778,14 +799,16 @@ export function CoverageTab({
           <div className="mt-2 rounded border border-slate-800 bg-slate-950/70 p-2 text-[11px]">
             <div className="flex items-center justify-between gap-2">
               <span className="font-medium text-slate-200">População coberta</span>
-              <button
-                type="button"
-                disabled={popBusy}
-                onClick={() => void handleComputeCoveragePopulation()}
-                className="inline-flex items-center gap-1 rounded bg-indigo-700 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-indigo-600 disabled:opacity-40"
-              >
-                <Users className="h-3 w-3" /> {popBusy ? "Calculando..." : "Calcular população coberta"}
-              </button>
+              {auth.authenticated && activeCoverage.can_write !== false && (
+                <button
+                  type="button"
+                  disabled={popBusy}
+                  onClick={() => void handleComputeCoveragePopulation()}
+                  className="inline-flex items-center gap-1 rounded bg-indigo-700 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-indigo-600 disabled:opacity-40"
+                >
+                  <Users className="h-3 w-3" /> {popBusy ? "Calculando..." : "Calcular população coberta"}
+                </button>
+              )}
             </div>
             {popBusy && (
               <div className="mt-1 text-[10px] text-sky-300">
@@ -837,6 +860,7 @@ export function CoverageTab({
       )}
 
       {/* Painel Dados Regionais (Cache) */}
+      {auth.authenticated && (
       <div className="rounded-lg border border-slate-800 bg-slate-900/60 p-2.5 text-[11px]">
         <div className="mb-1.5 flex items-center justify-between">
           <span className="inline-flex items-center gap-1.5 font-semibold text-slate-200">
@@ -860,14 +884,16 @@ export function CoverageTab({
                   {cacheStatus.clutter.regions.length > 0 ? ` · ${cacheStatus.clutter.regions.join(", ")}` : " · vazio"}
                 </div>
               </div>
-              <button
-                type="button"
-                disabled={cacheBusy || cacheStatus.clutter.files === 0}
-                onClick={() => void handleClearCache("clutter")}
-                className="rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[10px] text-slate-200 hover:border-red-500 hover:text-red-300 disabled:opacity-40"
-              >
-                Limpar cache de clutter
-              </button>
+              {auth.isAdmin && (
+                <button
+                  type="button"
+                  disabled={cacheBusy || cacheStatus.clutter.files === 0}
+                  onClick={() => void handleClearCache("clutter")}
+                  className="rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[10px] text-slate-200 hover:border-red-500 hover:text-red-300 disabled:opacity-40"
+                >
+                  Limpar cache de clutter
+                </button>
+              )}
             </div>
             <div className="flex items-center justify-between rounded border border-slate-800 bg-slate-950/60 px-2 py-1">
               <div>
@@ -877,20 +903,23 @@ export function CoverageTab({
                   {cacheStatus.population.regions.length > 0 ? ` · ${cacheStatus.population.regions.join(", ")}` : " · vazio"}
                 </div>
               </div>
-              <button
-                type="button"
-                disabled={cacheBusy || cacheStatus.population.files === 0}
-                onClick={() => void handleClearCache("population")}
-                className="rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[10px] text-slate-200 hover:border-red-500 hover:text-red-300 disabled:opacity-40"
-              >
-                Limpar cache de população
-              </button>
+              {auth.isAdmin && (
+                <button
+                  type="button"
+                  disabled={cacheBusy || cacheStatus.population.files === 0}
+                  onClick={() => void handleClearCache("population")}
+                  className="rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[10px] text-slate-200 hover:border-red-500 hover:text-red-300 disabled:opacity-40"
+                >
+                  Limpar cache de população
+                </button>
+              )}
             </div>
           </div>
         ) : (
           <div className="text-[10px] text-slate-400">Carregando status do cache regional...</div>
         )}
       </div>
+      )}
 
       {/* Lista de Coberturas Salvas */}
       <div className="rounded-lg border border-slate-800 bg-slate-900/60 p-2.5">
@@ -913,31 +942,48 @@ export function CoverageTab({
                 </div>
               </div>
               <div className="flex items-center gap-0.5">
-                <button
-                  type="button"
-                  title="Editar cobertura"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleStartEditCoverage(c);
-                  }}
-                  className="rounded p-1 text-slate-400 hover:text-sky-400"
-                >
-                  <Pencil className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  title="Excluir cobertura"
-                  onClick={async (e) => {
-                    e.stopPropagation();
-                    await api.deleteCoverage(c.id);
-                    if (editingCoverageId === c.id) handleCancelEditCoverage();
-                    if (activeCoverage?.id === c.id) onSelectCoverage(null);
+                <VisibilityControl
+                  auth={auth}
+                  isPublic={c.is_public}
+                  onToggle={async (nextPub) => {
+                    await api.patchCoverage(c.id, { is_public: nextPub });
                     await onRefreshCoverages();
                   }}
-                  className="rounded p-1 text-slate-400 hover:text-red-400"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+                  onError={(m) => setFormErr(m)}
+                />
+                {auth.authenticated && c.can_write !== false && (
+                  <>
+                    <button
+                      type="button"
+                      title="Editar cobertura"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleStartEditCoverage(c);
+                      }}
+                      className="rounded p-1 text-slate-400 hover:text-sky-400"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Excluir cobertura"
+                      onClick={async (e) => {
+                        e.stopPropagation();
+                        try {
+                          await api.deleteCoverage(c.id);
+                          if (editingCoverageId === c.id) handleCancelEditCoverage();
+                          if (activeCoverage?.id === c.id) onSelectCoverage(null);
+                          await onRefreshCoverages();
+                        } catch (err) {
+                          setFormErr(err instanceof Error ? err.message : "Erro ao excluir cobertura");
+                        }
+                      }}
+                      className="rounded p-1 text-slate-400 hover:text-red-400"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           ))}

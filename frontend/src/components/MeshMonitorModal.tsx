@@ -92,6 +92,7 @@ export function MeshMonitorModal({ open, onClose, onSynced }: MeshMonitorModalPr
         group_mode: cfg.group_mode,
         sync_interval_min: cfg.sync_interval_min,
         timeout_s: cfg.timeout_s,
+        publish_public_sites: Boolean(cfg.publish_public_sites),
       });
       setCfg(saved);
       setFeedback({ kind: "ok", text: "Configuração salva." });
@@ -384,6 +385,14 @@ export function MeshMonitorModal({ open, onClose, onSynced }: MeshMonitorModalPr
                         onChange={(e) => setCfg({ ...cfg, skip_meshcore: e.target.checked })}
                       />
                       Pular nós MeshCore
+                    </label>
+                    <label className="col-span-2 flex items-center gap-2 text-sky-300">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(cfg.publish_public_sites)}
+                        onChange={(e) => setCfg({ ...cfg, publish_public_sites: e.target.checked })}
+                      />
+                      Publicar novos nós importados como públicos (não altera nós já existentes)
                     </label>
                     <label className="flex items-center gap-2 text-slate-300">
                       Grupo:

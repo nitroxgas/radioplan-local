@@ -3,11 +3,13 @@ import { Layers, Download, Printer, Trash2, CheckSquare, Square, AlertTriangle, 
 import type maplibregl from "maplibre-gl";
 import { composeMapPng, downloadBlob, downloadDataUrl } from "../lib/mapExport";
 import { api } from "../lib/api";
-import type { CombinedCoverageMode, CombinedCoverageRecord, CoverageRecord, PopulationResult } from "../types";
+import type { AuthCapabilities, CombinedCoverageMode, CombinedCoverageRecord, CoverageRecord, PopulationResult } from "../types";
+import { VisibilityControl } from "./VisibilityControl";
 
 type BandFilter = "all" | "vhf" | "uhf" | "915" | "2400" | "custom";
 
 interface CombineCoveragePanelProps {
+  auth: AuthCapabilities;
   coverages: CoverageRecord[];
   combinedList: CombinedCoverageRecord[];
   activeCombined: CombinedCoverageRecord | null;
@@ -35,6 +37,7 @@ const BAND_CHIPS: Array<{ id: BandFilter; label: string; min?: number; max?: num
 
 export function CombineCoveragePanel(props: CombineCoveragePanelProps) {
   const {
+    auth,
     coverages,
     combinedList,
     activeCombined,
@@ -217,7 +220,7 @@ export function CombineCoveragePanel(props: CombineCoveragePanelProps) {
       } catch {
         mapB64 = null;
       }
-      const blob = await api.exportCombinedPdf(comb.id, combinedMode, mapB64);
+      const blob = await api.exportCombinedPdf(comb.id, combinedMode, mapB64, !auth.authenticated);
       downloadBlob(blob, `combinacao_${comb.id}_${combinedMode}.pdf`);
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Erro ao exportar PDF");
@@ -346,7 +349,7 @@ export function CombineCoveragePanel(props: CombineCoveragePanelProps) {
         <div className="mt-2 flex flex-wrap gap-1.5">
           <button
             type="button"
-            disabled={selectedIds.length < 2 || combining}
+            disabled={!auth.authenticated || selectedIds.length < 2 || combining}
             onClick={() => void handleCombine(false)}
             className="flex flex-1 items-center justify-center gap-1.5 rounded bg-sky-600 px-2 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
           >
@@ -511,14 +514,16 @@ export function CombineCoveragePanel(props: CombineCoveragePanelProps) {
           <div className="mt-2 rounded border border-slate-800 bg-slate-950/70 p-2 text-[11px]">
             <div className="flex items-center justify-between gap-2">
               <span className="font-medium text-slate-200">População coberta (sem dupla contagem)</span>
-              <button
-                type="button"
-                disabled={popBusy}
-                onClick={() => void handleComputeCombinedPopulation()}
-                className="inline-flex items-center gap-1 rounded bg-indigo-700 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-indigo-600 disabled:opacity-40"
-              >
-                <Users className="h-3 w-3" /> {popBusy ? "Calculando..." : "Calcular população coberta"}
-              </button>
+              {auth.authenticated && activeCombined.can_write !== false && (
+                <button
+                  type="button"
+                  disabled={popBusy}
+                  onClick={() => void handleComputeCombinedPopulation()}
+                  className="inline-flex items-center gap-1 rounded bg-indigo-700 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-indigo-600 disabled:opacity-40"
+                >
+                  <Users className="h-3 w-3" /> {popBusy ? "Calculando..." : "Calcular população coberta"}
+                </button>
+              )}
             </div>
             {popBusy && (
               <div className="mt-1 text-[10px] text-sky-300">
@@ -569,31 +574,44 @@ export function CombineCoveragePanel(props: CombineCoveragePanelProps) {
                   </div>
                 </div>
                 <div className="flex items-center gap-0.5">
-                  <button
-                    type="button"
-                    title="Editar combinação"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleStartEditCombined(c);
-                    }}
-                    className="rounded p-1 text-slate-400 hover:text-sky-400"
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    title="Excluir combinação"
-                    onClick={async (e) => {
-                      e.stopPropagation();
-                      await api.deleteCombinedCoverage(c.id);
-                      if (editingCombinedId === c.id) handleCancelEditCombined();
-                      if (activeCombined?.id === c.id) onSelectCombined(null);
+                  <VisibilityControl
+                    auth={auth}
+                    isPublic={c.is_public}
+                    onToggle={async (nextPub) => {
+                      await api.patchCombinedCoverage(c.id, { is_public: nextPub });
                       await onRefreshCombined();
                     }}
-                    className="rounded p-1 text-slate-400 hover:text-red-400"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                    onError={(m) => setErr(m)}
+                  />
+                  {auth.authenticated && c.can_write !== false && (
+                    <>
+                      <button
+                        type="button"
+                        title="Editar combinação"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleStartEditCombined(c);
+                        }}
+                        className="rounded p-1 text-slate-400 hover:text-sky-400"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Excluir combinação"
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          await api.deleteCombinedCoverage(c.id);
+                          if (editingCombinedId === c.id) handleCancelEditCombined();
+                          if (activeCombined?.id === c.id) onSelectCombined(null);
+                          await onRefreshCombined();
+                        }}
+                        className="rounded p-1 text-slate-400 hover:text-red-400"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             ))}

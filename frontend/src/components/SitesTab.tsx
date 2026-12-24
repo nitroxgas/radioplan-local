@@ -2,11 +2,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Home, MapPin, Plus, Trash2, Upload, Download, Crosshair, Radio } from "lucide-react";
 import { api } from "../lib/api";
 import { groupColor } from "../lib/rfUnits";
-import type { MeshMonitorLinkRecord, ParsedCoords, SiteRecord } from "../types";
+import type { AuthCapabilities, MeshMonitorLinkRecord, ParsedCoords, SiteRecord } from "../types";
 import { fieldLabelPtBr, formatUnixSecondsLocal, protectedFieldsFromLink } from "../lib/meshmonitorHelpers";
 import { MeshMonitorModal } from "./MeshMonitorModal";
+import { VisibilityControl } from "./VisibilityControl";
 
 interface SitesTabProps {
+  auth: AuthCapabilities;
   sites: SiteRecord[];
   selectedSiteId: number | null;
   pickMode: "none" | "create-site" | "sample-coverage";
@@ -18,6 +20,7 @@ interface SitesTabProps {
 }
 
 export function SitesTab({
+  auth,
   sites,
   selectedSiteId,
   pickMode,
@@ -38,6 +41,7 @@ export function SitesTab({
   const [elevNotice, setElevNotice] = useState<string | null>(null);
   const [groupName, setGroupName] = useState("");
   const [description, setDescription] = useState("");
+  const [isPublic, setIsPublic] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [csvPolicy, setCsvPolicy] = useState<"skip" | "update">("skip");
   const [csvSummary, setCsvSummary] = useState<string | null>(null);
@@ -46,6 +50,10 @@ export function SitesTab({
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   async function refreshMmLinks() {
+    if (!auth.isAdmin) {
+      setMmLinks([]);
+      return;
+    }
     try {
       setMmLinks(await api.meshmonitorLinks());
     } catch {
@@ -54,8 +62,13 @@ export function SitesTab({
   }
 
   useEffect(() => {
+    if (!auth.isAdmin) {
+      setMmLinks([]);
+      return;
+    }
     void refreshMmLinks();
-  }, [sites.length]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sites.length, auth.isAdmin]);
 
   const mmLinkBySiteId = useMemo(() => {
     const m = new Map<number, MeshMonitorLinkRecord>();
@@ -129,6 +142,7 @@ export function SitesTab({
     setElevation(s.elevation_m !== null ? String(s.elevation_m) : "");
     setGroupName(s.group_name);
     setDescription(s.description);
+    setIsPublic(Boolean(s.is_public));
     setStatusMsg(null);
     void lookupCoordsAndElevation(str, false);
   }
@@ -143,6 +157,7 @@ export function SitesTab({
     setElevNotice(null);
     setGroupName("");
     setDescription("");
+    setIsPublic(false);
   }
 
   async function handleSave() {
@@ -166,7 +181,7 @@ export function SitesTab({
       return;
     }
     const elevNum = elevation.trim() === "" ? null : Number(elevation.replace(",", "."));
-    const body = {
+    const body: Record<string, unknown> = {
       name: name.trim(),
       lat: p.lat,
       lon: p.lon,
@@ -174,6 +189,9 @@ export function SitesTab({
       group_name: groupName.trim(),
       description: description.trim(),
     };
+    if (auth.isMultiuser && auth.isAdmin) {
+      body.is_public = isPublic;
+    }
     try {
       if (editingId !== null) {
         await api.updateSite(editingId, body);
@@ -205,6 +223,13 @@ export function SitesTab({
 
   return (
     <div className="flex flex-col gap-3 p-3 text-xs">
+      {statusMsg && !auth.authenticated && (
+        <div className="rounded border border-amber-700/60 bg-amber-950/40 px-2 py-1 text-[11px] text-amber-200">
+          {statusMsg}
+        </div>
+      )}
+      {auth.authenticated && (
+      <>
       <div className="flex items-center gap-2">
         <button
           type="button"
@@ -318,6 +343,17 @@ export function SitesTab({
             placeholder="Descrição opcional"
             className="rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-slate-100 outline-none focus:border-sky-500"
           />
+          {auth.isMultiuser && auth.isAdmin && (
+            <label className="mt-1 flex items-center gap-1.5 text-[11px] text-sky-300">
+              <input
+                type="checkbox"
+                data-testid="site-is-public-checkbox"
+                checked={isPublic}
+                onChange={(e) => setIsPublic(e.target.checked)}
+              />
+              Público (visível a visitantes e usuários)
+            </label>
+          )}
           <button
             type="button"
             onClick={() => void handleSave()}
@@ -329,35 +365,42 @@ export function SitesTab({
         </div>
       </div>
 
+      </>
+      )}
+
       <div className="rounded-lg border border-slate-800 bg-slate-900/60 p-2.5">
         <div className="mb-1.5 font-semibold text-slate-300">CSV (Radio Mobile / Estendido)</div>
         <div className="flex flex-wrap items-center gap-1.5">
-          <select
-            value={csvPolicy}
-            onChange={(e) => setCsvPolicy(e.target.value as "skip" | "update")}
-            className="rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-[11px] text-slate-200"
-          >
-            <option value="skip">Duplicata: ignorar</option>
-            <option value="update">Duplicata: atualizar</option>
-          </select>
-          <input
-            ref={fileRef}
-            type="file"
-            accept=".csv,text/csv"
-            className="hidden"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) void handleImportCsv(f);
-              e.currentTarget.value = "";
-            }}
-          />
-          <button
-            type="button"
-            onClick={() => fileRef.current?.click()}
-            className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-100 hover:bg-slate-700"
-          >
-            <Upload className="h-3 w-3" /> Importar
-          </button>
+          {auth.authenticated && (
+            <>
+              <select
+                value={csvPolicy}
+                onChange={(e) => setCsvPolicy(e.target.value as "skip" | "update")}
+                className="rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-[11px] text-slate-200"
+              >
+                <option value="skip">Duplicata: ignorar</option>
+                <option value="update">Duplicata: atualizar</option>
+              </select>
+              <input
+                ref={fileRef}
+                type="file"
+                accept=".csv,text/csv"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void handleImportCsv(f);
+                  e.currentTarget.value = "";
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => fileRef.current?.click()}
+                className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-100 hover:bg-slate-700"
+              >
+                <Upload className="h-3 w-3" /> Importar
+              </button>
+            </>
+          )}
           <a
             href="/api/sites/export-csv?format=rmo_semicolon"
             className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-100 hover:bg-slate-700"
@@ -370,13 +413,16 @@ export function SitesTab({
           >
             <Download className="h-3 w-3" /> Estendido
           </a>
-          <button
-            type="button"
-            onClick={() => setMmOpen(true)}
-            className="inline-flex items-center gap-1 rounded border border-sky-700/70 bg-sky-950/60 px-2 py-1 text-[11px] text-sky-200 hover:bg-sky-900/60"
-          >
-            <Radio className="h-3 w-3" /> MeshMonitor
-          </button>
+          {auth.isAdmin && (
+            <button
+              type="button"
+              data-testid="meshmonitor-open-btn"
+              onClick={() => setMmOpen(true)}
+              className="inline-flex items-center gap-1 rounded border border-sky-700/70 bg-sky-950/60 px-2 py-1 text-[11px] text-sky-200 hover:bg-sky-900/60"
+            >
+              <Radio className="h-3 w-3" /> MeshMonitor
+            </button>
+          )}
         </div>
         {csvSummary && <div className="mt-1.5 text-[11px] text-sky-300">{csvSummary}</div>}
       </div>
@@ -420,7 +466,9 @@ export function SitesTab({
             key={s.id}
             onClick={() => {
               onSelectSite(s);
-              loadSiteIntoForm(s);
+              if (auth.authenticated && s.can_write !== false) {
+                loadSiteIntoForm(s);
+              }
               onFocusMap(s.lat, s.lon, 13);
             }}
             className={`cursor-pointer rounded border p-2 transition ${
@@ -440,7 +488,16 @@ export function SitesTab({
                 )}
               </div>
               <div className="flex items-center gap-1">
-                {!s.is_home && (
+                <VisibilityControl
+                  auth={auth}
+                  isPublic={s.is_public}
+                  onToggle={async (nextPub) => {
+                    await api.updateSite(s.id, { is_public: nextPub });
+                    await onRefreshSites();
+                  }}
+                  onError={(m) => setStatusMsg(m)}
+                />
+                {auth.authenticated && !s.is_home && (
                   <button
                     type="button"
                     title="Definir como Home"
@@ -454,26 +511,28 @@ export function SitesTab({
                     <Home className="h-3.5 w-3.5" />
                   </button>
                 )}
-                <button
-                  type="button"
-                  title="Excluir site"
-                  onClick={async (e) => {
-                    e.stopPropagation();
-                    if (mmLinkBySiteId.has(s.id)) {
-                      const ok = window.confirm(
-                        "Este site veio do MeshMonitor; ele não será recriado nas próximas sincronizações (pode reabilitar depois). Deseja excluir?"
-                      );
-                      if (!ok) return;
-                    }
-                    await api.deleteSite(s.id);
-                    if (editingId === s.id) resetForm();
-                    await onRefreshSites();
-                    await refreshMmLinks();
-                  }}
-                  className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-red-400"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+                {auth.authenticated && s.can_write !== false && (
+                  <button
+                    type="button"
+                    title="Excluir site"
+                    onClick={async (e) => {
+                      e.stopPropagation();
+                      if (mmLinkBySiteId.has(s.id)) {
+                        const ok = window.confirm(
+                          "Este site veio do MeshMonitor; ele não será recriado nas próximas sincronizações (pode reabilitar depois). Deseja excluir?"
+                        );
+                        if (!ok) return;
+                      }
+                      await api.deleteSite(s.id);
+                      if (editingId === s.id) resetForm();
+                      await onRefreshSites();
+                      await refreshMmLinks();
+                    }}
+                    className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-red-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
             </div>
             <div className="mt-0.5 text-[10px] text-slate-400">
@@ -484,10 +543,13 @@ export function SitesTab({
           </div>
         ))}
         {filtered.length === 0 && (
-          <div className="py-4 text-center text-slate-500">Nenhum site encontrado.</div>
+          <div className="py-4 text-center text-slate-500">
+            {!auth.authenticated ? "Nenhum site público disponível ainda." : "Nenhum site encontrado."}
+          </div>
         )}
       </div>
 
+      {auth.isAdmin && (
       <MeshMonitorModal
         open={mmOpen}
         onClose={() => setMmOpen(false)}
@@ -496,6 +558,7 @@ export function SitesTab({
           await refreshMmLinks();
         }}
       />
+      )}
     </div>
   );
 }
