@@ -280,3 +280,106 @@ export interface RegionalCacheStatus {
   population: RegionalCacheBucket;
   total_bytes: number;
 }
+
+export type MeshMonitorTokenSource = "env" | "file" | "none";
+export type MeshMonitorGroupMode = "single" | "by_role";
+export type MeshMonitorAction = "new" | "updated" | "unchanged" | "ignored" | "protected" | "missing";
+
+export interface MeshMonitorTokenStatus {
+  has_token: boolean;
+  token_source: MeshMonitorTokenSource;
+  token_mask: string | null;
+  warning?: string;
+}
+
+export interface MeshMonitorConfig extends MeshMonitorTokenStatus {
+  base_url: string;
+  source_id: string;
+  active_only: boolean;
+  since_days: number;
+  min_precision_bits: number;
+  skip_mobile: boolean;
+  skip_ignored: boolean;
+  skip_hidden: boolean;
+  skip_meshcore: boolean;
+  group_mode: MeshMonitorGroupMode;
+  sync_interval_min: number;
+  timeout_s: number;
+  updated_at: string | null;
+}
+
+export interface MeshMonitorCounts {
+  new: number;
+  updated: number;
+  unchanged: number;
+  ignored: number;
+  protected: number;
+  missing: number;
+}
+
+export interface MeshMonitorPreviewItem {
+  node_id: string;
+  site_id?: number;
+  name: string;
+  role: string;
+  hw_model: string;
+  action: MeshMonitorAction;
+  reason: string;
+  diff: Record<string, { de: unknown; para: unknown }>;
+  protected_fields: string[];
+  possible_match: string | null;
+  warnings: string[];
+  lat?: number;
+  lon?: number;
+  elevation_m?: number | null;
+  group_name?: string;
+  last_heard?: number | null;
+}
+
+export interface MeshMonitorPreviewResult {
+  source_id: string;
+  counts: MeshMonitorCounts;
+  items: MeshMonitorPreviewItem[];
+}
+
+export interface MeshMonitorSyncResult extends MeshMonitorPreviewResult {
+  applied: {
+    created: number;
+    updated: number;
+    touched_links: number;
+  };
+}
+
+export interface MeshMonitorStatus extends MeshMonitorTokenStatus {
+  last_run_at: string | null;
+  last_run_kind: string | null;
+  last_result: string | null;
+  last_error: string | null;
+  last_counts: MeshMonitorCounts | null;
+  sync_interval_min: number;
+  is_running: boolean;
+}
+
+export interface MeshMonitorLinkRecord {
+  source_id: string;
+  node_id: string;
+  node_num: number | null;
+  site_id: number | null;
+  last_synced_name: string | null;
+  last_synced_lat: number | null;
+  last_synced_lon: number | null;
+  last_synced_elevation: number | null;
+  last_synced_group: string | null;
+  last_synced_description: string | null;
+  last_heard: number | null;
+  last_synced_at: string | null;
+  raw_role: string | null;
+  raw_hw_model: string | null;
+  manual_name: boolean;
+  manual_position: boolean;
+  manual_elevation: boolean;
+  manual_group: boolean;
+  manual_description: boolean;
+  ignored: boolean;
+  created_at: string;
+}

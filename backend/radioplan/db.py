@@ -6,6 +6,7 @@ curtas por operação com fechamento explícito (portável no Windows).
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sqlite3
 from contextlib import contextmanager
@@ -14,6 +15,16 @@ from pathlib import Path
 from typing import Any, Iterator
 
 APP_ROOT = Path(__file__).resolve().parents[2]
+
+
+def resolve_data_dir() -> Path:
+    """Resolve diretório de dados respeitando RADIOPLAN_DATA_DIR (R6)."""
+    env_dir = (os.environ.get("RADIOPLAN_DATA_DIR") or "").strip()
+    if env_dir:
+        return Path(env_dir)
+    return APP_ROOT / "data"
+
+
 DEFAULT_DB_PATH = APP_ROOT / "data" / "radioplan.db"
 DEFAULT_COVERAGES_DIR = APP_ROOT / "data" / "coverages"
 
@@ -234,6 +245,59 @@ CREATE TABLE IF NOT EXISTS antennas (
     original_filename TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS meshmonitor_links (
+    source_id TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    node_num INTEGER,
+    site_id INTEGER REFERENCES sites(id) ON DELETE SET NULL,
+    last_synced_name TEXT,
+    last_synced_lat REAL,
+    last_synced_lon REAL,
+    last_synced_elevation REAL,
+    last_synced_group TEXT,
+    last_synced_description TEXT,
+    last_heard INTEGER,
+    last_synced_at TEXT,
+    raw_role TEXT,
+    raw_hw_model TEXT,
+    manual_name INTEGER NOT NULL DEFAULT 0,
+    manual_position INTEGER NOT NULL DEFAULT 0,
+    manual_elevation INTEGER NOT NULL DEFAULT 0,
+    manual_group INTEGER NOT NULL DEFAULT 0,
+    manual_description INTEGER NOT NULL DEFAULT 0,
+    ignored INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (source_id, node_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_mm_links_site ON meshmonitor_links(site_id);
+
+CREATE TABLE IF NOT EXISTS meshmonitor_config (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    base_url TEXT NOT NULL DEFAULT 'http://127.0.0.1:3001',
+    source_id TEXT NOT NULL DEFAULT 'default',
+    active_only INTEGER NOT NULL DEFAULT 1,
+    since_days INTEGER NOT NULL DEFAULT 7,
+    min_precision_bits INTEGER NOT NULL DEFAULT 0,
+    skip_mobile INTEGER NOT NULL DEFAULT 0,
+    skip_ignored INTEGER NOT NULL DEFAULT 1,
+    skip_hidden INTEGER NOT NULL DEFAULT 1,
+    skip_meshcore INTEGER NOT NULL DEFAULT 1,
+    group_mode TEXT NOT NULL DEFAULT 'single',
+    sync_interval_min INTEGER NOT NULL DEFAULT 0,
+    timeout_s REAL NOT NULL DEFAULT 10.0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS meshmonitor_status (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    last_run_at TEXT,
+    last_run_kind TEXT,
+    last_result TEXT,
+    last_error TEXT,
+    last_counts_json TEXT
+);
 """
 
 
@@ -289,6 +353,16 @@ class Database:
                 conn.execute("ALTER TABLE links ADD COLUMN tx_antenna_id INTEGER")
             if "rx_antenna_id" not in link_cols:
                 conn.execute("ALTER TABLE links ADD COLUMN rx_antenna_id INTEGER")
+            mm_cols = {row["name"] for row in conn.execute("PRAGMA table_info(meshmonitor_links)").fetchall()}
+            if mm_cols:
+                if "last_synced_elevation" not in mm_cols:
+                    conn.execute("ALTER TABLE meshmonitor_links ADD COLUMN last_synced_elevation REAL")
+                if "manual_elevation" not in mm_cols:
+                    conn.execute("ALTER TABLE meshmonitor_links ADD COLUMN manual_elevation INTEGER NOT NULL DEFAULT 0")
+                if "last_synced_description" not in mm_cols:
+                    conn.execute("ALTER TABLE meshmonitor_links ADD COLUMN last_synced_description TEXT")
+                if "manual_description" not in mm_cols:
+                    conn.execute("ALTER TABLE meshmonitor_links ADD COLUMN manual_description INTEGER NOT NULL DEFAULT 0")
             for p in BUILTIN_PRESETS:
                 conn.execute(
                     """
@@ -378,7 +452,13 @@ class Database:
             row = conn.execute("SELECT * FROM sites WHERE id = ?", (site_id,)).fetchone()
         return self._row_to_site(row)
 
-    def update_site(self, site_id: int, data: dict[str, Any]) -> dict[str, Any] | None:
+    def update_site(
+        self,
+        site_id: int,
+        data: dict[str, Any],
+        *,
+        mark_meshmonitor_manual: bool = True,
+    ) -> dict[str, Any] | None:
         existing = self.get_site(site_id)
         if not existing:
             return None
@@ -408,15 +488,48 @@ class Database:
                     fields["group_name"], fields["description"], fields["zoom"], now, site_id,
                 ),
             )
+            if mark_meshmonitor_manual:
+                sets: list[str] = []
+                if fields["name"] != existing["name"]:
+                    sets.append("manual_name = 1")
+                if abs(fields["lat"] - float(existing["lat"])) > 1e-7 or abs(fields["lon"] - float(existing["lon"])) > 1e-7:
+                    sets.append("manual_position = 1")
+                if fields["group_name"] != existing["group_name"]:
+                    sets.append("manual_group = 1")
+                if fields["description"] != existing["description"]:
+                    sets.append("manual_description = 1")
+                if "elevation_m" in data:
+                    old_el = existing["elevation_m"]
+                    new_el = fields["elevation_m"]
+                    el_changed = (old_el is None) != (new_el is None) or (
+                        old_el is not None and new_el is not None and abs(float(new_el) - float(old_el)) > 1e-4
+                    )
+                    if el_changed:
+                        sets.append("manual_elevation = 1")
+                if sets:
+                    conn.execute(
+                        f"UPDATE meshmonitor_links SET {', '.join(sets)} WHERE site_id = ?",
+                        (site_id,),
+                    )
             conn.commit()
             row = conn.execute("SELECT * FROM sites WHERE id = ?", (site_id,)).fetchone()
         return self._row_to_site(row) if row else None
 
     def delete_site(self, site_id: int) -> bool:
         with self._connect() as conn:
-            cur = conn.execute("DELETE FROM sites WHERE id = ?", (site_id,))
-            conn.commit()
-            return cur.rowcount > 0
+            conn.isolation_level = None
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    "UPDATE meshmonitor_links SET ignored = 1, site_id = NULL WHERE site_id = ?",
+                    (site_id,),
+                )
+                cur = conn.execute("DELETE FROM sites WHERE id = ?", (site_id,))
+                conn.execute("COMMIT")
+                return cur.rowcount > 0
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
 
     def set_home(self, site_id: int) -> dict[str, Any] | None:
         """Define exatamente 1 site como home em transação atômica única."""
@@ -1097,3 +1210,389 @@ class Database:
             cur = conn.execute("DELETE FROM antennas WHERE id = ?", (antenna_id,))
             conn.commit()
             return cur.rowcount > 0
+
+    # ------------------------------------------------------------ MeshMonitor (Marco 8)
+    @staticmethod
+    def _default_meshmonitor_config() -> dict[str, Any]:
+        return {
+            "base_url": "http://127.0.0.1:3001",
+            "source_id": "default",
+            "active_only": True,
+            "since_days": 7,
+            "min_precision_bits": 0,
+            "skip_mobile": False,
+            "skip_ignored": True,
+            "skip_hidden": True,
+            "skip_meshcore": True,
+            "group_mode": "single",
+            "sync_interval_min": 0,
+            "timeout_s": 10.0,
+            "updated_at": None,
+        }
+
+    def get_meshmonitor_config(self) -> dict[str, Any]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM meshmonitor_config WHERE id = 1").fetchone()
+        if not row:
+            return self._default_meshmonitor_config()
+        return {
+            "base_url": row["base_url"],
+            "source_id": row["source_id"],
+            "active_only": bool(row["active_only"]),
+            "since_days": int(row["since_days"]),
+            "min_precision_bits": int(row["min_precision_bits"]),
+            "skip_mobile": bool(row["skip_mobile"]),
+            "skip_ignored": bool(row["skip_ignored"]),
+            "skip_hidden": bool(row["skip_hidden"]),
+            "skip_meshcore": bool(row["skip_meshcore"]),
+            "group_mode": row["group_mode"],
+            "sync_interval_min": int(row["sync_interval_min"]),
+            "timeout_s": float(row["timeout_s"]),
+            "updated_at": row["updated_at"],
+        }
+
+    def save_meshmonitor_config(self, cfg: dict[str, Any]) -> dict[str, Any]:
+        now = _now_iso()
+        cur = self.get_meshmonitor_config()
+        merged = {**cur, **cfg}
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO meshmonitor_config (
+                    id, base_url, source_id, active_only, since_days, min_precision_bits,
+                    skip_mobile, skip_ignored, skip_hidden, skip_meshcore,
+                    group_mode, sync_interval_min, timeout_s, updated_at
+                ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    base_url=excluded.base_url,
+                    source_id=excluded.source_id,
+                    active_only=excluded.active_only,
+                    since_days=excluded.since_days,
+                    min_precision_bits=excluded.min_precision_bits,
+                    skip_mobile=excluded.skip_mobile,
+                    skip_ignored=excluded.skip_ignored,
+                    skip_hidden=excluded.skip_hidden,
+                    skip_meshcore=excluded.skip_meshcore,
+                    group_mode=excluded.group_mode,
+                    sync_interval_min=excluded.sync_interval_min,
+                    timeout_s=excluded.timeout_s,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    str(merged["base_url"]).rstrip("/"),
+                    str(merged["source_id"]),
+                    1 if merged["active_only"] else 0,
+                    int(merged["since_days"]),
+                    int(merged["min_precision_bits"]),
+                    1 if merged["skip_mobile"] else 0,
+                    1 if merged["skip_ignored"] else 0,
+                    1 if merged["skip_hidden"] else 0,
+                    1 if merged["skip_meshcore"] else 0,
+                    str(merged["group_mode"]),
+                    int(merged["sync_interval_min"]),
+                    float(merged["timeout_s"]),
+                    now,
+                ),
+            )
+            conn.commit()
+        return self.get_meshmonitor_config()
+
+    def get_meshmonitor_status(self) -> dict[str, Any]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM meshmonitor_status WHERE id = 1").fetchone()
+        if not row:
+            return {
+                "last_run_at": None,
+                "last_run_kind": None,
+                "last_result": None,
+                "last_error": None,
+                "last_counts": None,
+            }
+        return {
+            "last_run_at": row["last_run_at"],
+            "last_run_kind": row["last_run_kind"],
+            "last_result": row["last_result"],
+            "last_error": row["last_error"],
+            "last_counts": json.loads(row["last_counts_json"]) if row["last_counts_json"] else None,
+        }
+
+    def save_meshmonitor_status(
+        self,
+        *,
+        kind: str,
+        result: str,
+        error: str | None = None,
+        counts: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        now = _now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO meshmonitor_status (id, last_run_at, last_run_kind, last_result, last_error, last_counts_json)
+                VALUES (1, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    last_run_at=excluded.last_run_at,
+                    last_run_kind=excluded.last_run_kind,
+                    last_result=excluded.last_result,
+                    last_error=excluded.last_error,
+                    last_counts_json=excluded.last_counts_json
+                """,
+                (
+                    now,
+                    kind,
+                    result,
+                    error,
+                    json.dumps(counts, ensure_ascii=False) if counts is not None else None,
+                ),
+            )
+            conn.commit()
+        return self.get_meshmonitor_status()
+
+    @staticmethod
+    def _row_to_mm_link(row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        for k in ("manual_name", "manual_position", "manual_elevation", "manual_group", "manual_description", "ignored"):
+            d[k] = bool(d[k])
+        return d
+
+    def list_meshmonitor_links(self, source_id: str | None = None) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            if source_id is not None:
+                rows = conn.execute(
+                    "SELECT * FROM meshmonitor_links WHERE source_id = ? ORDER BY node_id",
+                    (source_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM meshmonitor_links ORDER BY source_id, node_id").fetchall()
+        return [self._row_to_mm_link(r) for r in rows]
+
+    def get_meshmonitor_link(self, source_id: str, node_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM meshmonitor_links WHERE source_id = ? AND node_id = ?",
+                (source_id, node_id),
+            ).fetchone()
+        return self._row_to_mm_link(row) if row else None
+
+    def get_meshmonitor_link_by_site(self, site_id: int) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM meshmonitor_links WHERE site_id = ?",
+                (site_id,),
+            ).fetchone()
+        return self._row_to_mm_link(row) if row else None
+
+    def list_meshmonitor_ignored(self, source_id: str | None = None) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            if source_id is not None:
+                rows = conn.execute(
+                    "SELECT * FROM meshmonitor_links WHERE ignored = 1 AND source_id = ? ORDER BY node_id",
+                    (source_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM meshmonitor_links WHERE ignored = 1 ORDER BY source_id, node_id"
+                ).fetchall()
+        return [self._row_to_mm_link(r) for r in rows]
+
+    def unignore_meshmonitor_link(self, source_id: str, node_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE meshmonitor_links SET ignored = 0 WHERE source_id = ? AND node_id = ?",
+                (source_id, node_id),
+            )
+            conn.commit()
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute(
+                "SELECT * FROM meshmonitor_links WHERE source_id = ? AND node_id = ?",
+                (source_id, node_id),
+            ).fetchone()
+        return self._row_to_mm_link(row) if row else None
+
+    def reset_manual_meshmonitor_link(
+        self,
+        source_id: str,
+        node_id: str,
+        fields: list[str] | None = None,
+    ) -> dict[str, Any] | None:
+        allowed = {
+            "name": "manual_name",
+            "position": "manual_position",
+            "elevation": "manual_elevation",
+            "group": "manual_group",
+            "description": "manual_description",
+        }
+        target_cols = (
+            list(allowed.values())
+            if not fields
+            else [allowed[f] for f in fields if f in allowed]
+        )
+        if not target_cols:
+            return self.get_meshmonitor_link(source_id, node_id)
+        set_sql = ", ".join(f"{col} = 0" for col in target_cols)
+        with self._connect() as conn:
+            cur = conn.execute(
+                f"UPDATE meshmonitor_links SET {set_sql} WHERE source_id = ? AND node_id = ?",
+                (source_id, node_id),
+            )
+            conn.commit()
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute(
+                "SELECT * FROM meshmonitor_links WHERE source_id = ? AND node_id = ?",
+                (source_id, node_id),
+            ).fetchone()
+        return self._row_to_mm_link(row) if row else None
+
+    def apply_meshmonitor_plan(
+        self,
+        source_id: str,
+        operations: list[dict[str, Any]],
+    ) -> dict[str, int]:
+        """Aplica operações planejadas em transação única BEGIN IMMEDIATE sem I/O externo (R3)."""
+        now = _now_iso()
+        applied = {"created": 0, "updated": 0, "touched_links": 0}
+        with self._connect() as conn:
+            conn.isolation_level = None
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                for op in operations:
+                    kind = op["op"]
+                    if kind == "create":
+                        cur = conn.execute(
+                            """
+                            INSERT INTO sites (
+                                name, lat, lon, elevation_m, group_name, description, zoom, is_home, created_at, updated_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, 15, 0, ?, ?)
+                            """,
+                            (
+                                op["name"],
+                                float(op["lat"]),
+                                float(op["lon"]),
+                                op["elevation_m"],
+                                op["group_name"],
+                                op["description"],
+                                now,
+                                now,
+                            ),
+                        )
+                        site_id = int(cur.lastrowid)
+                        conn.execute(
+                            """
+                            INSERT INTO meshmonitor_links (
+                                source_id, node_id, node_num, site_id,
+                                last_synced_name, last_synced_lat, last_synced_lon, last_synced_elevation,
+                                last_synced_group, last_synced_description,
+                                last_heard, last_synced_at, raw_role, raw_hw_model,
+                                manual_name, manual_position, manual_elevation, manual_group, manual_description,
+                                ignored, created_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, ?)
+                            ON CONFLICT(source_id, node_id) DO UPDATE SET
+                                node_num=excluded.node_num,
+                                site_id=excluded.site_id,
+                                last_synced_name=excluded.last_synced_name,
+                                last_synced_lat=excluded.last_synced_lat,
+                                last_synced_lon=excluded.last_synced_lon,
+                                last_synced_elevation=excluded.last_synced_elevation,
+                                last_synced_group=excluded.last_synced_group,
+                                last_synced_description=excluded.last_synced_description,
+                                last_heard=excluded.last_heard,
+                                last_synced_at=excluded.last_synced_at,
+                                raw_role=excluded.raw_role,
+                                raw_hw_model=excluded.raw_hw_model,
+                                manual_name=0,
+                                manual_position=0,
+                                manual_elevation=0,
+                                manual_group=0,
+                                manual_description=0,
+                                ignored=0
+                            """,
+                            (
+                                source_id,
+                                op["node_id"],
+                                op.get("node_num"),
+                                site_id,
+                                op["name"],
+                                float(op["lat"]),
+                                float(op["lon"]),
+                                op["elevation_m"],
+                                op["group_name"],
+                                op["description"],
+                                op.get("last_heard"),
+                                now,
+                                op.get("raw_role"),
+                                op.get("raw_hw_model"),
+                                now,
+                            ),
+                        )
+                        applied["created"] += 1
+                    elif kind == "update":
+                        site_id = int(op["site_id"])
+                        if op.get("site_changed"):
+                            conn.execute(
+                                """
+                                UPDATE sites
+                                SET name=?, lat=?, lon=?, elevation_m=?, group_name=?, description=?, updated_at=?
+                                WHERE id=?
+                                """,
+                                (
+                                    op["name"],
+                                    float(op["lat"]),
+                                    float(op["lon"]),
+                                    op["elevation_m"],
+                                    op["group_name"],
+                                    op["description"],
+                                    now,
+                                    site_id,
+                                ),
+                            )
+                            applied["updated"] += 1
+                        conn.execute(
+                            """
+                            UPDATE meshmonitor_links
+                            SET node_num=?,
+                                last_synced_name=?,
+                                last_synced_lat=?,
+                                last_synced_lon=?,
+                                last_synced_elevation=?,
+                                last_synced_group=?,
+                                last_synced_description=?,
+                                last_heard=?,
+                                last_synced_at=?,
+                                raw_role=?,
+                                raw_hw_model=?,
+                                manual_name=?,
+                                manual_position=?,
+                                manual_elevation=?,
+                                manual_group=?,
+                                manual_description=?
+                            WHERE source_id=? AND node_id=?
+                            """,
+                            (
+                                op.get("node_num"),
+                                op["last_synced_name"],
+                                float(op["last_synced_lat"]),
+                                float(op["last_synced_lon"]),
+                                op["last_synced_elevation"],
+                                op["last_synced_group"],
+                                op["last_synced_description"],
+                                op.get("last_heard"),
+                                now,
+                                op.get("raw_role"),
+                                op.get("raw_hw_model"),
+                                1 if op["manual_name"] else 0,
+                                1 if op["manual_position"] else 0,
+                                1 if op["manual_elevation"] else 0,
+                                1 if op["manual_group"] else 0,
+                                1 if op["manual_description"] else 0,
+                                source_id,
+                                op["node_id"],
+                            ),
+                        )
+                        applied["touched_links"] += 1
+                conn.execute("COMMIT")
+                return applied
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise

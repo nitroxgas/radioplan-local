@@ -1,0 +1,9 @@
+{"status":"ok","version":"0.2.0","dem_cache":{"path":"/tmp/m8_smoke_Jkj5bs/dem_cache","tiles_tif":1,"tiles_ocean":0,"size_mb":0.04,"offline":true},"db":{"journal_mode":"wal","foreign_keys":1,"busy_timeout":5000}}
+[OK] Modal MeshMonitor aberto na aba Sites
+[OK] Config e token salvos (has_token=true, mask=••••2026, zero vazamento no DOM/API)
+[OK] Testar conexão exibiu 3 nós
+[OK] Preview dry-run exibiu 2 novos e 1 ignorado sem gravar sites
+[OK] Novos sites visíveis na aba Sites após sincronizar
+[OK] Site editado manualmente apareceu como protegido no preview
+consoleErrors: 0 pageErrors: 0 badHttp: 0
+SMOKE_M8_CDP_PASS

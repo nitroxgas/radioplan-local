@@ -1,0 +1,26 @@
+
+> radioplan-frontend@0.3.0 test:units
+> node --experimental-strip-types --test src/lib/rfUnits.test.ts src/lib/antennaGeometry.test.ts src/lib/mapExportHelpers.test.ts src/lib/meshmonitorHelpers.test.ts
+
+✔ rotação polar e interpolação circular 359° -> 0° (0.974656ms)
+✔ sampleVerticalAtten usa plano real ou estimativa suave quando nulo (0.23576ms)
+✔ build3DMeshQuads gera 36x18=648 quads ordenados por profundidade e reage à câmera (6.081024ms)
+✔ NB1: isPixelArrayBlankOrBlack exige >= 85% vazio/preto e não dá falso positivo em mapas reais (3.746468ms)
+✔ NB2: computeMetricScaleBar escolhe valores métricos redondos (1/2/5 * 10^n) (0.269245ms)
+✔ NB5: layoutMarkerLabels evita colisão entre rótulos de 2+ sites muito próximos (0.554047ms)
+✔ formatDiffSummary formata diffs em PT-BR (0.830931ms)
+✔ filterPreviewItems filtra por ação e busca (0.183606ms)
+✔ tokenPlaceholder nunca expõe segredo e indica fonte (0.106382ms)
+✔ protectedFieldsFromLink inclui elevation (D-4) (0.548313ms)
+✔ conversões 50 ohm coerentes com M1 (0.733823ms)
+✔ round-trip W <-> dBm e dBm <-> uV sem drift (20 alternâncias) (0.172905ms)
+✔ NB6: formatWatts adaptativo nunca exibe '0' para potência muito baixa (0.266001ms)
+✔ entradas inválidas rejeitadas (0.246688ms)
+ℹ tests 14
+ℹ suites 0
+ℹ pass 14
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 118.553063

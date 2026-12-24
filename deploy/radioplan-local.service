@@ -1,0 +1,25 @@
+[Unit]
+Description=RadioPlan Local
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=radioplan
+Group=radioplan
+WorkingDirectory=/opt/radioplan
+EnvironmentFile=-/etc/radioplan/radioplan.env
+Environment=HOST=127.0.0.1
+Environment=PORT=8765
+Environment=RADIOPLAN_DATA_DIR=/opt/radioplan/data
+UMask=0077
+ExecStart=/opt/radioplan/.venv/bin/python -m uvicorn radioplan.api:app --host ${HOST} --port ${PORT}
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/radioplan/data
+
+[Install]
+WantedBy=multi-user.target

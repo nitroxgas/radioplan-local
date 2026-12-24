@@ -13,3 +13,4 @@ __pycache__/
 *.tmp
 dados-referencia/
 frontend/node_modules/
+data/secrets/

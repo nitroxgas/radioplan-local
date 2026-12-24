@@ -14,6 +14,12 @@ import type {
   PopulationResponse,
   RegionalCacheStatus,
   SiteRecord,
+  MeshMonitorConfig,
+  MeshMonitorLinkRecord,
+  MeshMonitorPreviewResult,
+  MeshMonitorStatus,
+  MeshMonitorSyncResult,
+  MeshMonitorTokenStatus,
 } from "../types";
 
 async function reqBlob(url: string, init?: RequestInit): Promise<Blob> {
@@ -313,4 +319,75 @@ export const api = {
 
   sampleCoverage: (id: number, lat: number, lon: number) =>
     reqJson<CoverageSample>(`/api/coverages/${id}/sample?lat=${lat}&lon=${lon}`),
+
+  meshmonitorGetConfig: () =>
+    reqJson<MeshMonitorConfig>("/api/integrations/meshmonitor/config"),
+
+  meshmonitorSaveConfig: (patch: Partial<MeshMonitorConfig>) =>
+    reqJson<MeshMonitorConfig>("/api/integrations/meshmonitor/config", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    }),
+
+  meshmonitorSaveToken: (token: string) =>
+    reqJson<MeshMonitorTokenStatus>("/api/integrations/meshmonitor/token", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token }),
+    }),
+
+  meshmonitorDeleteToken: () =>
+    reqJson<MeshMonitorTokenStatus>("/api/integrations/meshmonitor/token", {
+      method: "DELETE",
+    }),
+
+  meshmonitorTest: () =>
+    reqJson<{ ok: boolean; source_id: string; node_count: number; sources: string[] }>(
+      "/api/integrations/meshmonitor/test",
+      { method: "POST" }
+    ),
+
+  meshmonitorPreview: () =>
+    reqJson<MeshMonitorPreviewResult>("/api/integrations/meshmonitor/preview", {
+      method: "POST",
+    }),
+
+  meshmonitorSync: () =>
+    reqJson<MeshMonitorSyncResult>("/api/integrations/meshmonitor/sync", {
+      method: "POST",
+    }),
+
+  meshmonitorStatus: () =>
+    reqJson<MeshMonitorStatus>("/api/integrations/meshmonitor/status"),
+
+  meshmonitorLinks: () =>
+    reqJson<MeshMonitorLinkRecord[]>("/api/integrations/meshmonitor/links"),
+
+  meshmonitorIgnored: () =>
+    reqJson<MeshMonitorLinkRecord[]>("/api/integrations/meshmonitor/ignored"),
+
+  meshmonitorUnignore: (nodeId: string, sourceId?: string) =>
+    reqJson<MeshMonitorLinkRecord>(
+      `/api/integrations/meshmonitor/links/${encodeURIComponent(nodeId)}/unignore`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(sourceId ? { source_id: sourceId } : {}),
+      }
+    ),
+
+  meshmonitorResetManual: (
+    nodeId: string,
+    sourceId?: string,
+    fields?: Array<"name" | "position" | "elevation" | "group" | "description">
+  ) =>
+    reqJson<MeshMonitorLinkRecord>(
+      `/api/integrations/meshmonitor/links/${encodeURIComponent(nodeId)}/reset-manual`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ source_id: sourceId ?? null, fields: fields ?? null }),
+      }
+    ),
 };

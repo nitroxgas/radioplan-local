@@ -256,7 +256,7 @@ def test_q1_q2_q3_q4_q6_clutter_population_invalidation_cache_and_pdf(tmp_path: 
         r_comb_pdf = client.get(f"/api/coverages/combined/{comb_id}/export.pdf?mode=overlap")
         assert r_comb_pdf.status_code == 200
         txt_comb = _extract_pdf_text(r_comb_pdf.content, tmp_path, "comb_pop.pdf")
-        assert "População Coberta (sem dupla contagem)" in txt_comb
+        assert "População Coberta (sem dupla contagem)" in " ".join(txt_comb.split())
         assert "WorldPop 2020 constrained (UNadj), ~100 m" in txt_comb
         assert "?" not in txt_comb
 

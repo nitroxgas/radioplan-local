@@ -31,3 +31,45 @@ npm run build   # gera em ../backend/radioplan/static_app/
 .venv/bin/pytest -v -m "not network"
 .venv/bin/pytest -v -m "network" -s
 ```
+
+## Deploy em LXC / Linux (junto com o MeshMonitor)
+
+O RadioPlan Local roda em Python 3.12+ com `.venv` isolado (sem Docker e sem Node.js em runtime) na porta padrão **8765**, convivendo sem conflito com o MeshMonitor na porta **3001** (mesmo LXC via `http://127.0.0.1:3001` ou via LAN/Tailscale).
+
+### Instalação com systemd
+```bash
+sudo useradd --system --create-home --home-dir /opt/radioplan --shell /usr/sbin/nologin radioplan
+sudo mkdir -p /opt/radioplan/data /etc/radioplan
+# Copie o repositório para /opt/radioplan e ajuste o dono:
+sudo chown -R radioplan:radioplan /opt/radioplan
+
+sudo -u radioplan python3 -m venv /opt/radioplan/.venv
+sudo -u radioplan /opt/radioplan/.venv/bin/pip install --only-binary=:all: -r /opt/radioplan/requirements.txt
+
+# Arquivo de ambiente opcional (token fora do SQLite):
+sudo tee /etc/radioplan/radioplan.env >/dev/null <<'EOF'
+HOST=127.0.0.1
+PORT=8765
+RADIOPLAN_DATA_DIR=/opt/radioplan/data
+RADIOPLAN_MESHMONITOR_TOKEN=mm_v1_SEU_TOKEN_AQUI
+EOF
+# Permissões seguras: 0600 root:root (lido pelo systemd) ou 0640 root:radioplan
+sudo chown root:radioplan /etc/radioplan/radioplan.env
+sudo chmod 0640 /etc/radioplan/radioplan.env
+
+sudo cp /opt/radioplan/deploy/radioplan-local.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now radioplan-local.service
+```
+
+### Aviso de segurança (sem autenticação)
+**O RadioPlan Local não possui autenticação nem controle de usuários.**
+- Mantenha `HOST=127.0.0.1` com acesso via túnel/Tailscale, ou `HOST=0.0.0.0` **apenas** em LAN/Tailscale confiável ou atrás de um reverse proxy com autenticação.
+- O token do MeshMonitor fica fora do SQLite: use `RADIOPLAN_MESHMONITOR_TOKEN` no `EnvironmentFile` (precedência) ou salve pela UI em `<RADIOPLAN_DATA_DIR>/secrets/meshmonitor.token` (`0600`).
+
+### Backup seguro do SQLite (modo WAL)
+Nunca copie apenas `radioplan.db` com o serviço rodando sem o comando de backup do SQLite:
+```bash
+sqlite3 /opt/radioplan/data/radioplan.db ".backup '/var/backups/radioplan-$(date +%Y%m%d-%H%M).db'"
+```
+Alternativamente, pare o serviço antes de copiar `data/radioplan.db*`. O token do MeshMonitor não entra no backup do banco; faça backup separado do `EnvironmentFile` ou de `data/secrets/meshmonitor.token` se necessário.

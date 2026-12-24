@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Home, MapPin, Plus, Trash2, Upload, Download, Crosshair } from "lucide-react";
+import { Home, MapPin, Plus, Trash2, Upload, Download, Crosshair, Radio } from "lucide-react";
 import { api } from "../lib/api";
 import { groupColor } from "../lib/rfUnits";
-import type { ParsedCoords, SiteRecord } from "../types";
+import type { MeshMonitorLinkRecord, ParsedCoords, SiteRecord } from "../types";
+import { fieldLabelPtBr, formatUnixSecondsLocal, protectedFieldsFromLink } from "../lib/meshmonitorHelpers";
+import { MeshMonitorModal } from "./MeshMonitorModal";
 
 interface SitesTabProps {
   sites: SiteRecord[];
@@ -39,7 +41,32 @@ export function SitesTab({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [csvPolicy, setCsvPolicy] = useState<"skip" | "update">("skip");
   const [csvSummary, setCsvSummary] = useState<string | null>(null);
+  const [mmOpen, setMmOpen] = useState(false);
+  const [mmLinks, setMmLinks] = useState<MeshMonitorLinkRecord[]>([]);
   const fileRef = useRef<HTMLInputElement | null>(null);
+
+  async function refreshMmLinks() {
+    try {
+      setMmLinks(await api.meshmonitorLinks());
+    } catch {
+      // silencioso
+    }
+  }
+
+  useEffect(() => {
+    void refreshMmLinks();
+  }, [sites.length]);
+
+  const mmLinkBySiteId = useMemo(() => {
+    const m = new Map<number, MeshMonitorLinkRecord>();
+    for (const lk of mmLinks) {
+      if (lk.site_id !== null && !lk.ignored) m.set(lk.site_id, lk);
+    }
+    return m;
+  }, [mmLinks]);
+
+  const editingMmLink = editingId !== null ? mmLinkBySiteId.get(editingId) ?? null : null;
+  const editingProtected = useMemo(() => protectedFieldsFromLink(editingMmLink), [editingMmLink]);
 
   const groups = useMemo(() => {
     const set = new Set<string>();
@@ -211,6 +238,30 @@ export function SitesTab({
             </button>
           )}
         </div>
+        {editingMmLink && (
+          <div className="mb-2 rounded border border-sky-800/60 bg-sky-950/40 px-2 py-1 text-[10px] text-sky-200">
+            <div>
+              Vinculado ao MeshMonitor (<span className="font-mono">{editingMmLink.node_id}</span>) · visto:{" "}
+              {formatUnixSecondsLocal(editingMmLink.last_heard)}
+            </div>
+            {editingProtected.length > 0 && (
+              <div className="mt-0.5 flex items-center justify-between gap-2 text-amber-300">
+                <span>Protegidos: {editingProtected.map(fieldLabelPtBr).join(", ")}</span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await api.meshmonitorResetManual(editingMmLink.node_id, editingMmLink.source_id);
+                    await refreshMmLinks();
+                    setStatusMsg("Proteção manual limpa; próximo sync seguirá o MeshMonitor.");
+                  }}
+                  className="underline hover:text-white"
+                >
+                  Voltar a seguir o MeshMonitor
+                </button>
+              </div>
+            )}
+          </div>
+        )}
         <div className="flex flex-col gap-2">
           <input
             value={name}
@@ -319,6 +370,13 @@ export function SitesTab({
           >
             <Download className="h-3 w-3" /> Estendido
           </a>
+          <button
+            type="button"
+            onClick={() => setMmOpen(true)}
+            className="inline-flex items-center gap-1 rounded border border-sky-700/70 bg-sky-950/60 px-2 py-1 text-[11px] text-sky-200 hover:bg-sky-900/60"
+          >
+            <Radio className="h-3 w-3" /> MeshMonitor
+          </button>
         </div>
         {csvSummary && <div className="mt-1.5 text-[11px] text-sky-300">{csvSummary}</div>}
       </div>
@@ -401,9 +459,16 @@ export function SitesTab({
                   title="Excluir site"
                   onClick={async (e) => {
                     e.stopPropagation();
+                    if (mmLinkBySiteId.has(s.id)) {
+                      const ok = window.confirm(
+                        "Este site veio do MeshMonitor; ele não será recriado nas próximas sincronizações (pode reabilitar depois). Deseja excluir?"
+                      );
+                      if (!ok) return;
+                    }
                     await api.deleteSite(s.id);
                     if (editingId === s.id) resetForm();
                     await onRefreshSites();
+                    await refreshMmLinks();
                   }}
                   className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-red-400"
                 >
@@ -422,6 +487,15 @@ export function SitesTab({
           <div className="py-4 text-center text-slate-500">Nenhum site encontrado.</div>
         )}
       </div>
+
+      <MeshMonitorModal
+        open={mmOpen}
+        onClose={() => setMmOpen(false)}
+        onSynced={async () => {
+          await onRefreshSites();
+          await refreshMmLinks();
+        }}
+      />
     </div>
   );
 }

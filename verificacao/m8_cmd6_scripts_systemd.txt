@@ -1,0 +1,8 @@
+START_SH_SYNTAX_OK
+start.bat CRLF=65 LF_ONLY=0
+START_BAT_CRLF_OK
+=== git diff start.bat ===
+=== systemd-analyze verify ===
+Failed to create directory '/run/systemd/': Permission denied
+=== checagem estrutural deploy/radioplan-local.service ===
+SYSTEMD_UNIT_STRUCTURAL_OK

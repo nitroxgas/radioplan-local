@@ -31,7 +31,7 @@ from .coverage_combine import (
     render_combined_overlay_from_npz,
 )
 from .csv_io import CsvFormat, decode_csv_bytes, export_sites_csv, parse_sites_csv
-from .db import DEFAULT_COVERAGES_DIR, DEFAULT_DB_PATH, Database
+from .db import DEFAULT_COVERAGES_DIR, DEFAULT_DB_PATH, Database, resolve_data_dir
 from .clutter import (
     CLUTTER_CLASS_LABELS,
     CLUTTER_SOURCE_LABEL,
@@ -40,6 +40,16 @@ from .clutter import (
     clutter_terminal_loss_db,
 )
 from .dem import DEFAULT_CACHE_DIR, DemClient, DemError
+from .meshmonitor import (
+    MeshMonitorBusyError,
+    MeshMonitorClient,
+    MeshMonitorError,
+    MeshMonitorSyncManager,
+    TokenStore,
+    validate_base_url,
+    validate_source_id,
+    validate_token,
+)
 from .rf import dbm_to_uv
 from .population import (
     DEFAULT_POP_CACHE_DIR,
@@ -346,29 +356,102 @@ class CoverageCombineIn(BaseModel):
     opacity: float = Field(default=0.55, ge=0.0, le=1.0)
 
 
+
+class MeshMonitorConfigIn(BaseModel):
+    base_url: str | None = None
+    source_id: str | None = None
+    active_only: bool | None = None
+    since_days: int | None = Field(default=None, ge=1, le=3650)
+    min_precision_bits: int | None = Field(default=None, ge=0, le=32)
+    skip_mobile: bool | None = None
+    skip_ignored: bool | None = None
+    skip_hidden: bool | None = None
+    skip_meshcore: bool | None = None
+    group_mode: Literal["single", "by_role"] | None = None
+    sync_interval_min: int | None = Field(default=None, ge=0, le=10080)
+    timeout_s: float | None = Field(default=None, ge=1.0, le=60.0)
+
+    @field_validator("base_url")
+    @classmethod
+    def _check_base_url(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        return validate_base_url(v)
+
+    @field_validator("source_id")
+    @classmethod
+    def _check_source_id(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        return validate_source_id(v)
+
+
+class MeshMonitorTokenIn(BaseModel):
+    token: str
+
+    @field_validator("token")
+    @classmethod
+    def _check_token(cls, v: str) -> str:
+        return validate_token(v)
+
+
+class MeshMonitorUnignoreIn(BaseModel):
+    source_id: str | None = None
+
+
+class MeshMonitorResetManualIn(BaseModel):
+    source_id: str | None = None
+    fields: list[Literal["name", "position", "elevation", "group", "description"]] | None = None
+
+
 def create_app(
-    db_path: Path | str = DEFAULT_DB_PATH,
-    cache_dir: Path | str = DEFAULT_CACHE_DIR,
+    db_path: Path | str | None = None,
+    cache_dir: Path | str | None = None,
     coverages_dir: Path | str | None = None,
     clutter_cache_dir: Path | str | None = None,
     population_cache_dir: Path | str | None = None,
+    secrets_dir: Path | str | None = None,
     offline: bool = False,
     max_workers: int | None = None,
     batch_delay_s: float = 0.0,
     static_dir: Path | str | None = None,
+    meshmonitor_poll_tick_s: float = 30.0,
 ) -> FastAPI:
-    db = Database(db_path=db_path, coverages_dir=coverages_dir)
-    dem = DemClient(cache_dir=cache_dir, offline=offline)
-    engine = ItmPropagationEngine(dem)
+    # R6: resolve todos os caminhos a partir de RADIOPLAN_DATA_DIR quando omitidos
+    data_root = resolve_data_dir()
+    eff_db_path = Path(db_path) if db_path is not None else (data_root / "radioplan.db")
+    eff_cache_dir = Path(cache_dir) if cache_dir is not None else (data_root / "dem_cache")
+    eff_coverages_dir = (
+        Path(coverages_dir)
+        if coverages_dir is not None
+        else (eff_db_path.parent / "coverages")
+    )
     eff_clutter_dir = (
         Path(clutter_cache_dir)
         if clutter_cache_dir is not None
-        else (Path(db_path).parent / "cache" / "clutter" if Path(db_path) != DEFAULT_DB_PATH else DEFAULT_CLUTTER_CACHE_DIR)
+        else (eff_db_path.parent / "cache" / "clutter")
     )
     eff_pop_dir = (
         Path(population_cache_dir)
         if population_cache_dir is not None
-        else (Path(db_path).parent / "cache" / "population" if Path(db_path) != DEFAULT_DB_PATH else DEFAULT_POP_CACHE_DIR)
+        else (eff_db_path.parent / "cache" / "population")
+    )
+    eff_secrets_dir = (
+        Path(secrets_dir)
+        if secrets_dir is not None
+        else (eff_db_path.parent / "secrets")
+    )
+
+    db = Database(db_path=eff_db_path, coverages_dir=eff_coverages_dir)
+    dem = DemClient(cache_dir=eff_cache_dir, offline=offline)
+    engine = ItmPropagationEngine(dem)
+    token_store = TokenStore(secrets_dir=eff_secrets_dir)
+    mm_manager = MeshMonitorSyncManager(
+        db=db,
+        dem=dem,
+        token_store=token_store,
+        client=MeshMonitorClient(),
+        poll_tick_s=meshmonitor_poll_tick_s,
     )
     jobs: JobManager | None = None
 
@@ -378,18 +461,22 @@ def create_app(
         db.init_db()
         jobs = JobManager(
             db=db,
-            cache_dir=cache_dir,
+            cache_dir=eff_cache_dir,
             clutter_cache_dir=eff_clutter_dir,
             offline=offline,
             max_workers=max_workers,
             batch_delay_s=batch_delay_s,
         )
+        mm_manager.start()
         _app.state.db = db
         _app.state.dem = dem
         _app.state.jobs = jobs
+        _app.state.meshmonitor = mm_manager
+        _app.state.data_dir = eff_db_path.parent
         try:
             yield
         finally:
+            mm_manager.stop()
             if jobs is not None:
                 jobs.shutdown()
 
@@ -403,7 +490,7 @@ def create_app(
     # ------------------------------------------------------------ Health & Coords
     @app.get("/api/health")
     def health() -> dict[str, Any]:
-        cdir = Path(cache_dir)
+        cdir = Path(eff_cache_dir)
         tifs = list(cdir.glob("*.tif")) if cdir.exists() else []
         oceans = list(cdir.glob("*.ocean")) if cdir.exists() else []
         total_bytes = sum(p.stat().st_size for p in tifs)
@@ -1476,6 +1563,116 @@ def create_app(
             media_type="text/plain; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="{fname}"'},
         )
+
+
+    # ------------------------------------------------------------ Integração MeshMonitor (Marco 8)
+    @app.get("/api/integrations/meshmonitor/config")
+    def mm_get_config() -> dict[str, Any]:
+        cfg = db.get_meshmonitor_config()
+        return {**cfg, **token_store.status()}
+
+    @app.put("/api/integrations/meshmonitor/config")
+    def mm_put_config(body: MeshMonitorConfigIn) -> dict[str, Any]:
+        patch = body.model_dump(exclude_none=True)
+        cfg = db.save_meshmonitor_config(patch)
+        mm_manager.notify_config_changed()
+        return {**cfg, **token_store.status()}
+
+    @app.put("/api/integrations/meshmonitor/token")
+    def mm_put_token(body: MeshMonitorTokenIn) -> dict[str, Any]:
+        try:
+            return token_store.save_token(body.token)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.delete("/api/integrations/meshmonitor/token")
+    def mm_delete_token() -> dict[str, Any]:
+        return token_store.delete_token()
+
+    @app.post("/api/integrations/meshmonitor/test")
+    def mm_test() -> dict[str, Any]:
+        try:
+            return mm_manager.test_connection()
+        except MeshMonitorError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    @app.post("/api/integrations/meshmonitor/preview")
+    def mm_preview() -> dict[str, Any]:
+        try:
+            return mm_manager.preview()
+        except MeshMonitorError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    @app.post("/api/integrations/meshmonitor/sync")
+    def mm_sync() -> dict[str, Any]:
+        try:
+            return mm_manager.run_sync(kind="manual")
+        except MeshMonitorBusyError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except MeshMonitorError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    @app.get("/api/integrations/meshmonitor/status")
+    def mm_status() -> dict[str, Any]:
+        cfg = db.get_meshmonitor_config()
+        st = db.get_meshmonitor_status()
+        return {
+            **st,
+            **token_store.status(),
+            "sync_interval_min": cfg["sync_interval_min"],
+            "is_running": mm_manager.is_running,
+        }
+
+    @app.get("/api/integrations/meshmonitor/links")
+    def mm_links(source_id: str | None = None) -> list[dict[str, Any]]:
+        if source_id is not None:
+            try:
+                source_id = validate_source_id(source_id)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return db.list_meshmonitor_links(source_id=source_id)
+
+    @app.get("/api/integrations/meshmonitor/ignored")
+    def mm_ignored(source_id: str | None = None) -> list[dict[str, Any]]:
+        if source_id is not None:
+            try:
+                source_id = validate_source_id(source_id)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return db.list_meshmonitor_ignored(source_id=source_id)
+
+    @app.post("/api/integrations/meshmonitor/links/{node_id}/unignore")
+    def mm_unignore(
+        node_id: str,
+        source_id: str | None = Query(default=None),
+        body: MeshMonitorUnignoreIn | None = None,
+    ) -> dict[str, Any]:
+        eff_source = source_id or (body.source_id if body else None) or db.get_meshmonitor_config()["source_id"]
+        try:
+            eff_source = validate_source_id(eff_source)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        updated = db.unignore_meshmonitor_link(eff_source, node_id)
+        if not updated:
+            raise HTTPException(status_code=404, detail="vínculo MeshMonitor não encontrado")
+        return updated
+
+    @app.post("/api/integrations/meshmonitor/links/{node_id}/reset-manual")
+    def mm_reset_manual(
+        node_id: str,
+        source_id: str | None = Query(default=None),
+        body: MeshMonitorResetManualIn | None = None,
+    ) -> dict[str, Any]:
+        eff_source = source_id or (body.source_id if body else None) or db.get_meshmonitor_config()["source_id"]
+        try:
+            eff_source = validate_source_id(eff_source)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        fields = body.fields if body else None
+        updated = db.reset_manual_meshmonitor_link(eff_source, node_id, fields=fields)
+        if not updated:
+            raise HTTPException(status_code=404, detail="vínculo MeshMonitor não encontrado")
+        return updated
 
     # ------------------------------------------------------------ SPA static_app (F1)
     resolved_static = (

@@ -27,20 +27,32 @@ if [ ! -f "$REQ_HASH_FILE" ] || [ "$(cat "$REQ_HASH_FILE")" != "$CUR_HASH" ]; th
   printf '%s' "$CUR_HASH" > "$REQ_HASH_FILE"
 fi
 
-echo "Iniciando RadioPlan Local em http://127.0.0.1:8765 ..."
-.venv/bin/uvicorn radioplan.api:app --host 127.0.0.1 --port 8765 &
+HOST="${HOST:-127.0.0.1}"
+PORT="${PORT:-8765}"
+OPEN_BROWSER="${OPEN_BROWSER:-1}"
+if [ "$HOST" = "0.0.0.0" ] || [ "$HOST" = "::" ]; then
+  CHECK_HOST="127.0.0.1"
+else
+  CHECK_HOST="$HOST"
+fi
+if [ -n "${RADIOPLAN_DATA_DIR:-}" ]; then
+  export RADIOPLAN_DATA_DIR
+fi
+
+echo "Iniciando RadioPlan Local em http://${HOST}:${PORT} ..."
+.venv/bin/uvicorn radioplan.api:app --host "$HOST" --port "$PORT" &
 SERVER_PID=$!
 trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT INT TERM
 
 for _ in $(seq 1 40); do
-  if .venv/bin/python -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8765/api/health", timeout=1)' >/dev/null 2>&1; then
+  if .venv/bin/python -c "import urllib.request; urllib.request.urlopen('http://${CHECK_HOST}:${PORT}/api/health', timeout=1)" >/dev/null 2>&1; then
     break
   fi
   sleep 0.25
 done
 
-if command -v xdg-open >/dev/null 2>&1; then
-  xdg-open "http://127.0.0.1:8765" >/dev/null 2>&1 || true
+if [ "$OPEN_BROWSER" = "1" ] && command -v xdg-open >/dev/null 2>&1; then
+  xdg-open "http://${CHECK_HOST}:${PORT}" >/dev/null 2>&1 || true
 fi
 
 wait "$SERVER_PID"
