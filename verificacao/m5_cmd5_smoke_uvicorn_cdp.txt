@@ -1,0 +1,17 @@
+HTTP_OK: {
+  assets: [ '/assets/index-BihXyxuH.js', '/assets/index-UhmDZvH9.css' ],
+  builtins: 4
+}
+CDP_OK: {
+  tabsTested: [ 'Sites', 'Antenas', 'Cobertura', 'Enlaces' ],
+  svg2dRotated: true,
+  canvas3d: {
+    iso: { nonBg: 6124, hash: 3899961083 },
+    top: { nonBg: 8388, hash: 2924156885 },
+    lat: { nonBg: 5523, hash: 1900165939 }
+  },
+  local4xx: [],
+  consoleErrors: [],
+  pageErrors: []
+}
+SMOKE_M5_DONE_OK

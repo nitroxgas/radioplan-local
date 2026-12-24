@@ -10,7 +10,7 @@ import {
   uvToDbm,
   wattsToDbm,
 } from "../lib/rfUnits";
-import type { LinkRecord, LinkResultData, PresetRecord, ProfilePoint, SiteRecord } from "../types";
+import type { AntennaRecord, LinkRecord, LinkResultData, PresetRecord, ProfilePoint, SiteRecord } from "../types";
 import { ProfileChart } from "./ProfileChart";
 
 export interface ExternalLinkSeed {
@@ -28,6 +28,7 @@ interface LinksTabProps {
   sites: SiteRecord[];
   presets: PresetRecord[];
   savedLinks: LinkRecord[];
+  antennas: AntennaRecord[];
   externalSeed: ExternalLinkSeed | null;
   onRefreshLinks: () => Promise<void>;
   onRefreshPresets: () => Promise<void>;
@@ -41,6 +42,7 @@ export function LinksTab({
   sites,
   presets,
   savedLinks,
+  antennas,
   externalSeed,
   onRefreshLinks,
   onRefreshPresets,
@@ -70,6 +72,14 @@ export function LinksTab({
   const [rxLoss, setRxLoss] = useState("0.5");
   const [reliability, setReliability] = useState("70");
   const [useTwoRays, setUseTwoRays] = useState(true);
+  const [txAntennaId, setTxAntennaId] = useState<number | null>(null);
+  const [rxAntennaId, setRxAntennaId] = useState<number | null>(null);
+  const [txAutoAlign, setTxAutoAlign] = useState(true);
+  const [rxAutoAlign, setRxAutoAlign] = useState(true);
+  const [txAntAz, setTxAntAz] = useState("0");
+  const [rxAntAz, setRxAntAz] = useState("0");
+  const [txTilt, setTxTilt] = useState("0");
+  const [rxTilt, setRxTilt] = useState("0");
 
   const [result, setResult] = useState<LinkResultData | null>(null);
   const [calcErr, setCalcErr] = useState<string | null>(null);
@@ -183,6 +193,14 @@ export function LinksTab({
       rx_sensitivity_uv: null,
       reliability_pct: Math.min(99, Math.max(1, Number(reliability.replace(",", ".")) || 70)),
       use_two_rays: useTwoRays,
+      tx_antenna_id: txAntennaId,
+      rx_antenna_id: rxAntennaId,
+      tx_auto_align: txAutoAlign,
+      rx_auto_align: rxAutoAlign,
+      tx_antenna_azimuth_deg: parseFloat(txAntAz) || 0,
+      rx_antenna_azimuth_deg: parseFloat(rxAntAz) || 0,
+      tx_tilt_deg: txAutoAlign && (parseFloat(txTilt) || 0) === 0 ? null : (parseFloat(txTilt) || 0),
+      rx_tilt_deg: rxAutoAlign && (parseFloat(rxTilt) || 0) === 0 ? null : (parseFloat(rxTilt) || 0),
       step_m: 30.0,
     };
   }
@@ -243,6 +261,14 @@ export function LinksTab({
     rxLoss,
     reliability,
     useTwoRays,
+    txAntennaId,
+    rxAntennaId,
+    txAutoAlign,
+    rxAutoAlign,
+    txAntAz,
+    rxAntAz,
+    txTilt,
+    rxTilt,
     sites,
   ]);
 
@@ -425,6 +451,80 @@ export function LinksTab({
             <input value={rxLoss} onChange={(e) => setRxLoss(e.target.value)} className="w-1/2 rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100" />
           </div>
         </div>
+        <div>
+          <label className="text-[10px] text-slate-400">Antena TX (.ant)</label>
+          <select
+            data-testid="link-tx-antenna-select"
+            value={txAntennaId ?? ""}
+            onChange={(e) => {
+              const v = e.target.value ? Number(e.target.value) : null;
+              setTxAntennaId(v);
+              if (v !== null) {
+                const a = antennas.find((x) => x.id === v);
+                if (a) setTxGain(String(a.nominal_gain_dbi));
+              }
+            }}
+            className="w-full rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100"
+          >
+            <option value="">Padrão (isotrópico / ganho fixo)</option>
+            {antennas.map((a) => (
+              <option key={a.id} value={a.id}>{a.name} ({a.nominal_gain_dbi} dBi)</option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className="text-[10px] text-slate-400">Antena RX (.ant)</label>
+          <select
+            data-testid="link-rx-antenna-select"
+            value={rxAntennaId ?? ""}
+            onChange={(e) => {
+              const v = e.target.value ? Number(e.target.value) : null;
+              setRxAntennaId(v);
+              if (v !== null) {
+                const a = antennas.find((x) => x.id === v);
+                if (a) setRxGain(String(a.nominal_gain_dbi));
+              }
+            }}
+            className="w-full rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100"
+          >
+            <option value="">Padrão (isotrópico / ganho fixo)</option>
+            {antennas.map((a) => (
+              <option key={a.id} value={a.id}>{a.name} ({a.nominal_gain_dbi} dBi)</option>
+            ))}
+          </select>
+        </div>
+        {(txAntennaId !== null || rxAntennaId !== null) && (
+          <div className="col-span-2 space-y-1.5 rounded border border-slate-800 bg-slate-950/60 p-1.5 text-[11px]">
+            {txAntennaId !== null && (
+              <div className="space-y-1">
+                <label className="flex items-center gap-1.5 text-slate-300">
+                  <input type="checkbox" checked={txAutoAlign} onChange={(e) => setTxAutoAlign(e.target.checked)} />
+                  TX: Apontar automaticamente para o enlace
+                </label>
+                {!txAutoAlign && (
+                  <div className="grid grid-cols-2 gap-1">
+                    <input value={txAntAz} onChange={(e) => setTxAntAz(e.target.value)} placeholder="Azimute TX (°)" className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-slate-100" />
+                    <input value={txTilt} onChange={(e) => setTxTilt(e.target.value)} placeholder="Tilt TX (° neg.=down)" className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-slate-100" />
+                  </div>
+                )}
+              </div>
+            )}
+            {rxAntennaId !== null && (
+              <div className="space-y-1">
+                <label className="flex items-center gap-1.5 text-slate-300">
+                  <input type="checkbox" checked={rxAutoAlign} onChange={(e) => setRxAutoAlign(e.target.checked)} />
+                  RX: Apontar automaticamente para o enlace
+                </label>
+                {!rxAutoAlign && (
+                  <div className="grid grid-cols-2 gap-1">
+                    <input value={rxAntAz} onChange={(e) => setRxAntAz(e.target.value)} placeholder="Azimute RX (°)" className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-slate-100" />
+                    <input value={rxTilt} onChange={(e) => setRxTilt(e.target.value)} placeholder="Tilt RX (° neg.=down)" className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-slate-100" />
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
         <label className="col-span-2 flex items-center gap-2 text-[11px] text-slate-300">
           <input type="checkbox" checked={useTwoRays} onChange={(e) => setUseTwoRays(e.target.checked)} />
           Usar reflexão em dois raios (Two-Ray em LoS)
@@ -472,6 +572,11 @@ export function LinksTab({
             <div>Distância: <b>{result.distance_km.toFixed(3)} km</b></div>
             <div>EIRP: <b>{result.eirp_w.toFixed(3)} W</b> ({result.eirp_dbm.toFixed(1)} dBm)</div>
             <div>Ganho do Sistema: <b>{result.system_gain_db.toFixed(2)} dB</b></div>
+            {((result.tx_antenna_atten_db ?? 0) > 0 || (result.rx_antenna_atten_db ?? 0) > 0) && (
+              <div className="col-span-2 text-amber-300">
+                Atenuação por desalinhamento: TX <b>-{(result.tx_antenna_atten_db ?? 0).toFixed(2)} dB</b> • RX <b>-{(result.rx_antenna_atten_db ?? 0).toFixed(2)} dB</b>
+              </div>
+            )}
             <div>Espaço Livre: <b>{result.fspl_db.toFixed(2)} dB</b></div>
             <div>Obstrução: <b>{result.terrain_loss_db.toFixed(2)} dB</b></div>
             <div>Estatística: <b>{result.statistical_loss_db.toFixed(2)} dB</b></div>

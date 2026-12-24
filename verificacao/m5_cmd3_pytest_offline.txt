@@ -1,0 +1,79 @@
+============================= test session starts ==============================
+platform linux -- Python 3.13.5, pytest-9.2.0, pluggy-1.7.0 -- /workspace/radio-mobile-clone/app/.venv/bin/python3
+cachedir: .pytest_cache
+rootdir: /workspace/radio-mobile-clone/app
+configfile: pyproject.toml
+testpaths: tests
+plugins: anyio-4.16.0
+collecting ... collected 65 items / 3 deselected / 62 selected
+
+tests/test_marco2_offline.py::test_n3_nodata_sem_wrap_borda PASSED       [  1%]
+tests/test_marco2_offline.py::test_n4_tile_100pct_nodata_levanta_dem_error PASSED [  3%]
+tests/test_marco2_offline.py::test_n5_tif_corrompido_levanta_dem_error PASSED [  4%]
+tests/test_marco2_offline.py::test_db_init_idempotente_pragmas_presets_e_fk PASSED [  6%]
+tests/test_marco2_offline.py::test_csv_3_formatos_encoding_virgula_decimal_e_erros PASSED [  8%]
+tests/test_marco2_offline.py::test_coverage_disco_uniforme_wrap_area_png_kmz_e_sample PASSED [  9%]
+tests/test_marco2_offline.py::test_api_completa_e_job_concluido PASSED   [ 11%]
+tests/test_marco2_offline.py::test_job_cancelamento_deterministico_sem_orfaos PASSED [ 12%]
+tests/test_marco3_offline.py::test_n1_dms_separado_por_espaco PASSED     [ 14%]
+tests/test_marco3_offline.py::test_f1_spa_rotas_api_404_json_e_path_traversal PASSED [ 16%]
+tests/test_marco3_offline.py::test_f2_dem_elevation_e_overlay_toggles_e_f3_profile_latlon PASSED [ 17%]
+tests/test_marco4_offline.py::test_nb5_coords_hemisferio_prefixado_e_dms_sem_simbolos PASSED [ 19%]
+tests/test_marco4_offline.py::test_c2_filtros_coverages_e_rotas_combined_sem_colisao PASSED [ 20%]
+tests/test_marco4_offline.py::test_c1_c3_c4_c5_combinacao_completa_pixels_kmz_e_resiliencia PASSED [ 22%]
+tests/test_marco4_offline.py::test_c4_span_antimeridiano_422_e_warning_maior_100km PASSED [ 24%]
+tests/test_marco5_offline.py::test_a1_a2_parser_360_541_720_sinais_comentarios_e_rejeicoes PASSED [ 25%]
+tests/test_marco5_offline.py::test_a4_custom_ant_pattern_sem_clamp_por_fb PASSED [ 27%]
+tests/test_marco5_offline.py::test_a3_a5_a6_crud_antennas_roundtrip_migracao_legado_e_delete_resiliente PASSED [ 29%]
+tests/test_marco5_offline.py::test_a4_a5_integracao_rf_cobertura_spawn_safe_e_enlace_desalinhamento_downtilt PASSED [ 30%]
+tests/test_unit.py::test_dms_quatro_quadrantes[10.5-20.25] PASSED        [ 32%]
+tests/test_unit.py::test_dms_quatro_quadrantes[10.5--20.25] PASSED       [ 33%]
+tests/test_unit.py::test_dms_quatro_quadrantes[-10.5-20.25] PASSED       [ 35%]
+tests/test_unit.py::test_dms_quatro_quadrantes[-10.5--20.25] PASSED      [ 37%]
+tests/test_unit.py::test_dms_zero_negativo PASSED                        [ 38%]
+tests/test_unit.py::test_florianopolis_utm_e_banda_mgrs PASSED           [ 40%]
+tests/test_unit.py::test_banda_mgrs_s_nao_e_hemisferio_sul PASSED        [ 41%]
+tests/test_unit.py::test_utm_sites_csv_amostra PASSED                    [ 43%]
+tests/test_unit.py::test_qra_roundtrip[-27.59756544--48.46360892-6] PASSED [ 45%]
+tests/test_unit.py::test_qra_roundtrip[-27.59756544--48.46360892-8] PASSED [ 46%]
+tests/test_unit.py::test_qra_roundtrip[48.1-11.6-6] PASSED               [ 48%]
+tests/test_unit.py::test_qra_roundtrip[48.1-11.6-8] PASSED               [ 50%]
+tests/test_unit.py::test_qra_roundtrip[-33.9-151.2-6] PASSED             [ 51%]
+tests/test_unit.py::test_qra_roundtrip[-33.9-151.2-8] PASSED             [ 53%]
+tests/test_unit.py::test_qra_roundtrip[40.7--74.0-6] PASSED              [ 54%]
+tests/test_unit.py::test_qra_roundtrip[40.7--74.0-8] PASSED              [ 56%]
+tests/test_unit.py::test_qra_referencia_sites PASSED                     [ 58%]
+tests/test_unit.py::test_distancia_azimute_tilt_enlace_calibracao PASSED [ 59%]
+tests/test_unit.py::test_distancia_analitica_um_grau PASSED              [ 61%]
+tests/test_unit.py::test_tile_index_floor_e_bordas PASSED                [ 62%]
+tests/test_unit.py::test_bilinear_exata_raster_sintetico PASSED          [ 64%]
+tests/test_unit.py::test_404_grava_ocean_e_retorna_zero PASSED           [ 66%]
+tests/test_unit.py::test_erros_nao_404_nao_gravam_ocean[500] PASSED      [ 67%]
+tests/test_unit.py::test_erros_nao_404_nao_gravam_ocean[timeout] PASSED  [ 69%]
+tests/test_unit.py::test_erros_nao_404_nao_gravam_ocean[dns] PASSED      [ 70%]
+tests/test_unit.py::test_erros_nao_404_nao_gravam_ocean[403] PASSED      [ 72%]
+tests/test_unit.py::test_offline_miss_erro_e_hit_sem_http PASSED         [ 74%]
+tests/test_unit.py::test_escrita_atomica_sem_tmp_residual PASSED         [ 75%]
+tests/test_unit.py::test_nodata_sanitizado PASSED                        [ 77%]
+tests/test_unit.py::test_perfil_passo_uniforme PASSED                    [ 79%]
+tests/test_unit.py::test_unidades_50_ohm PASSED                          [ 80%]
+tests/test_unit.py::test_fspl_analitico PASSED                           [ 82%]
+tests/test_unit.py::test_fresnel_e_bulge_ponto_medio PASSED              [ 83%]
+tests/test_unit.py::test_pior_obstrucao_montanha_sintetica PASSED        [ 85%]
+tests/test_unit.py::test_identidade_perdas_e_kwx PASSED                  [ 87%]
+tests/test_unit.py::test_perfil_obstruido_maior_que_livre_e_identidade_link PASSED [ 88%]
+tests/test_unit.py::test_two_ray_on_off PASSED                           [ 90%]
+tests/test_unit.py::test_antenas[Omni] PASSED                            [ 91%]
+tests/test_unit.py::test_antenas[Ellipse] PASSED                         [ 93%]
+tests/test_unit.py::test_antenas[Cardio] PASSED                          [ 95%]
+tests/test_unit.py::test_antenas[Yagi] PASSED                            [ 96%]
+tests/test_unit.py::test_yagi_mais_diretiva_que_ellipse PASSED           [ 98%]
+tests/test_unit.py::test_pattern_afeta_enlace PASSED                     [100%]
+
+=============================== warnings summary ===============================
+.venv/lib/python3.13/site-packages/fastapi/testclient.py:1
+  /workspace/radio-mobile-clone/app/.venv/lib/python3.13/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+================= 62 passed, 3 deselected, 1 warning in 5.79s ==================

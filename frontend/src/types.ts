@@ -73,6 +73,8 @@ export interface LinkResultData {
   min_clearance_m: number;
   min_clearance_pct: number;
   worst_obstruction_distance_m: number;
+  tx_antenna_atten_db?: number;
+  rx_antenna_atten_db?: number;
   kwx: number;
   warnings: string[];
   profile?: ProfilePoint[];
@@ -166,7 +168,7 @@ export interface HealthData {
 }
 
 export type BaseMapId = "osm" | "topo" | "satellite" | "gray";
-export type ActiveTab = "sites" | "links" | "coverage";
+export type ActiveTab = "sites" | "links" | "coverage" | "antennas";
 
 export type CombinedCoverageMode = "best_signal" | "overlap";
 
@@ -204,4 +206,36 @@ export interface CombinedCoverageRecord {
   opacity: number;
   grid_relpath: string;
   created_at: string;
+}
+
+export interface AntennaRecord {
+  id: number;
+  name: string;
+  description: string;
+  source_format: "rm_360" | "rm_541" | "rm_720";
+  nominal_gain_dbi: number;
+  h_atten_db: number[];
+  v_atten_db: number[] | null;
+  hpbw_h_deg: number;
+  hpbw_v_deg: number | null;
+  front_to_back_db: number;
+  max_atten_db: number;
+  warnings: string[];
+  original_filename: string;
+  created_at: string;
+}
+
+export interface BuiltinAntennaRecord {
+  key: "omni" | "ellipse" | "cardio" | "yagi";
+  name: string;
+  description: string;
+  source_format: "builtin";
+  nominal_gain_dbi: number;
+  h_atten_db: number[];
+  v_atten_db: number[];
+  hpbw_h_deg: number;
+  hpbw_v_deg: number;
+  front_to_back_db: number;
+  max_atten_db: number;
+  warnings: string[];
 }

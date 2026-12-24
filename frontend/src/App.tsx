@@ -8,11 +8,14 @@ import {
   PanelLeftOpen,
   HardDrive,
   Search,
+  Antenna,
 } from "lucide-react";
 import { api } from "./lib/api";
 import type {
   ActiveTab,
+  AntennaRecord,
   BaseMapId,
+  BuiltinAntennaRecord,
   CombinedCoverageMode,
   CombinedCoverageRecord,
   CoverageRecord,
@@ -28,6 +31,7 @@ import { MapView, type MapViewHandle } from "./components/MapView";
 import { SitesTab } from "./components/SitesTab";
 import { LinksTab, type ExternalLinkSeed } from "./components/LinksTab";
 import { CoverageTab } from "./components/CoverageTab";
+import { AntennasTab } from "./components/AntennasTab";
 
 export function App() {
   const mapRef = useRef<MapViewHandle | null>(null);
@@ -41,6 +45,8 @@ export function App() {
   const [savedLinks, setSavedLinks] = useState<LinkRecord[]>([]);
   const [coverages, setCoverages] = useState<CoverageRecord[]>([]);
   const [combinedList, setCombinedList] = useState<CombinedCoverageRecord[]>([]);
+  const [antennas, setAntennas] = useState<AntennaRecord[]>([]);
+  const [builtinAntennas, setBuiltinAntennas] = useState<BuiltinAntennaRecord[]>([]);
 
   const [globalQuery, setGlobalQuery] = useState("");
   const [selectedSiteId, setSelectedSiteId] = useState<number | null>(null);
@@ -104,16 +110,22 @@ export function App() {
     setCombinedList(await api.listCombinedCoverages());
   }, []);
 
+  const refreshAntennas = useCallback(async () => {
+    setAntennas(await api.listAntennas());
+  }, []);
+
   useEffect(() => {
     void (async () => {
       try {
-        const [h, s, p, l, c, cc] = await Promise.all([
+        const [h, s, p, l, c, cc, ants, builtins] = await Promise.all([
           api.health(),
           api.listSites(),
           api.listPresets(),
           api.listLinks(),
           api.listCoverages(),
           api.listCombinedCoverages(),
+          api.listAntennas(),
+          api.listBuiltinAntennas(),
         ]);
         setHealth(h);
         setSites(s);
@@ -121,6 +133,8 @@ export function App() {
         setSavedLinks(l);
         setCoverages(c);
         setCombinedList(cc);
+        setAntennas(ants);
+        setBuiltinAntennas(builtins);
       } catch {
         // backend indisponível
       }
@@ -293,7 +307,7 @@ export function App() {
       <div className="no-print relative flex min-h-0 flex-1">
         {sidebarOpen && (
           <aside className="z-10 flex w-[380px] max-w-[92vw] shrink-0 flex-col border-r border-slate-800 bg-slate-950/95">
-            <nav className="grid grid-cols-3 border-b border-slate-800 text-xs font-medium">
+            <nav className="grid grid-cols-4 border-b border-slate-800 text-xs font-medium">
               <button
                 type="button"
                 data-tab="sites"
@@ -330,6 +344,18 @@ export function App() {
               >
                 <Layers className="h-3.5 w-3.5" /> Cobertura
               </button>
+              <button
+                type="button"
+                data-tab="antennas"
+                onClick={() => setActiveTab("antennas")}
+                className={`flex items-center justify-center gap-1 py-2.5 ${
+                  activeTab === "antennas"
+                    ? "border-b-2 border-sky-400 text-sky-300"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <Antenna className="h-3.5 w-3.5" /> Antenas
+              </button>
             </nav>
 
             <div className="min-h-0 flex-1 overflow-y-auto">
@@ -352,6 +378,7 @@ export function App() {
                   sites={sites}
                   presets={presets}
                   savedLinks={savedLinks}
+                  antennas={antennas}
                   externalSeed={externalLinkSeed}
                   onRefreshLinks={refreshLinks}
                   onRefreshPresets={refreshPresets}
@@ -364,6 +391,8 @@ export function App() {
                   sites={sites}
                   presets={presets}
                   coverages={coverages}
+                  antennas={antennas}
+                  builtinAntennas={builtinAntennas}
                   activeCoverage={activeCoverage}
                   combinedList={combinedList}
                   activeCombined={activeCombined}
@@ -426,6 +455,13 @@ export function App() {
                   }}
                   onPrintReport={(cov) => void handlePrintReport(cov)}
                   onPrintCombined={(comb, mode) => handlePrintCombined(comb, mode)}
+                />
+              )}
+              {activeTab === "antennas" && (
+                <AntennasTab
+                  antennas={antennas}
+                  builtins={builtinAntennas}
+                  onRefreshAntennas={refreshAntennas}
                 />
               )}
             </div>

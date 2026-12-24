@@ -1,4 +1,6 @@
 import type {
+  AntennaRecord,
+  BuiltinAntennaRecord,
   CombinedCoverageMode,
   CombinedCoverageRecord,
   CoverageJobStatus,
@@ -171,6 +173,31 @@ export const api = {
 
   getCombinedCoverage: (id: number) =>
     reqJson<CombinedCoverageRecord>(`/api/coverages/combined/${id}`),
+
+  listBuiltinAntennas: () => reqJson<BuiltinAntennaRecord[]>("/api/antennas/builtins"),
+
+  listAntennas: () => reqJson<AntennaRecord[]>("/api/antennas"),
+
+  uploadAntenna: async (file: File, name?: string, description?: string, nominalGainDbi?: number) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    if (name && name.trim()) fd.append("name", name.trim());
+    if (description && description.trim()) fd.append("description", description.trim());
+    if (nominalGainDbi !== undefined && Number.isFinite(nominalGainDbi)) {
+      fd.append("nominal_gain_dbi", String(nominalGainDbi));
+    }
+    return reqJson<AntennaRecord>("/api/antennas/upload", { method: "POST", body: fd });
+  },
+
+  patchAntenna: (id: number, body: { name?: string; description?: string; nominal_gain_dbi?: number }) =>
+    reqJson<AntennaRecord>(`/api/antennas/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  deleteAntenna: (id: number) =>
+    reqJson<{ deleted: boolean }>(`/api/antennas/${id}`, { method: "DELETE" }),
 
   deleteCombinedCoverage: (id: number) =>
     reqJson<{ deleted: boolean }>(`/api/coverages/combined/${id}`, { method: "DELETE" }),

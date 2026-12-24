@@ -217,6 +217,23 @@ CREATE TABLE IF NOT EXISTS combined_coverages (
     grid_relpath TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS antennas (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    source_format TEXT NOT NULL,
+    nominal_gain_dbi REAL NOT NULL DEFAULT 0.0,
+    h_atten_json TEXT NOT NULL,
+    v_atten_json TEXT,
+    hpbw_h_deg REAL NOT NULL,
+    hpbw_v_deg REAL,
+    front_to_back_db REAL NOT NULL,
+    max_atten_db REAL NOT NULL,
+    warnings_json TEXT NOT NULL DEFAULT '[]',
+    original_filename TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -261,6 +278,17 @@ class Database:
         now = _now_iso()
         with self._connect() as conn:
             conn.executescript(_SCHEMA_SQL)
+            # Migração idempotente de colunas do Marco 5 (preserva bancos legados Fase 1 / Marco 4 — A5)
+            cov_cols = {row["name"] for row in conn.execute("PRAGMA table_info(coverages)").fetchall()}
+            if "antenna_id" not in cov_cols:
+                conn.execute("ALTER TABLE coverages ADD COLUMN antenna_id INTEGER")
+            if "tilt_deg" not in cov_cols:
+                conn.execute("ALTER TABLE coverages ADD COLUMN tilt_deg REAL NOT NULL DEFAULT 0.0")
+            link_cols = {row["name"] for row in conn.execute("PRAGMA table_info(links)").fetchall()}
+            if "tx_antenna_id" not in link_cols:
+                conn.execute("ALTER TABLE links ADD COLUMN tx_antenna_id INTEGER")
+            if "rx_antenna_id" not in link_cols:
+                conn.execute("ALTER TABLE links ADD COLUMN rx_antenna_id INTEGER")
             for p in BUILTIN_PRESETS:
                 conn.execute(
                     """
@@ -674,8 +702,9 @@ class Database:
                     north, south, east, west,
                     weak_area_km2, strong_area_km2, total_area_km2,
                     overlay_relpath, grid_relpath, kmz_relpath,
+                    antenna_id, tilt_deg,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     data["name"].strip(),
@@ -702,6 +731,8 @@ class Database:
                     str(data["overlay_relpath"]),
                     str(data["grid_relpath"]),
                     str(data["kmz_relpath"]),
+                    data.get("antenna_id"),
+                    float(data.get("tilt_deg", 0.0)),
                     now,
                     now,
                 ),
@@ -826,3 +857,90 @@ class Database:
             if folder != base and folder.is_relative_to(base) and folder.exists():
                 shutil.rmtree(folder, ignore_errors=True)
         return deleted
+
+    # ------------------------------------------------------------ antennas (Marco 5 — A5)
+    @staticmethod
+    def _row_to_antenna(row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        d["h_atten_db"] = json.loads(d.pop("h_atten_json"))
+        v_raw = d.pop("v_atten_json")
+        d["v_atten_db"] = json.loads(v_raw) if v_raw is not None else None
+        d["warnings"] = json.loads(d.pop("warnings_json"))
+        return d
+
+    def list_antennas(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM antennas ORDER BY id DESC").fetchall()
+        return [self._row_to_antenna(r) for r in rows]
+
+    def get_antenna(self, antenna_id: int) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM antennas WHERE id = ?", (antenna_id,)).fetchone()
+        return self._row_to_antenna(row) if row else None
+
+    def create_antenna(self, data: dict[str, Any]) -> dict[str, Any]:
+        now = _now_iso()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO antennas (
+                    name, description, source_format, nominal_gain_dbi,
+                    h_atten_json, v_atten_json,
+                    hpbw_h_deg, hpbw_v_deg, front_to_back_db, max_atten_db,
+                    warnings_json, original_filename, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    data["name"].strip(),
+                    (data.get("description") or "").strip(),
+                    str(data["source_format"]),
+                    float(data.get("nominal_gain_dbi", 0.0)),
+                    json.dumps(data["h_atten_db"]),
+                    json.dumps(data["v_atten_db"]) if data.get("v_atten_db") is not None else None,
+                    float(data["hpbw_h_deg"]),
+                    float(data["hpbw_v_deg"]) if data.get("hpbw_v_deg") is not None else None,
+                    float(data["front_to_back_db"]),
+                    float(data["max_atten_db"]),
+                    json.dumps(data.get("warnings", []), ensure_ascii=False),
+                    str(data.get("original_filename", "")),
+                    now,
+                ),
+            )
+            aid = int(cur.lastrowid)
+            conn.commit()
+            row = conn.execute("SELECT * FROM antennas WHERE id = ?", (aid,)).fetchone()
+        return self._row_to_antenna(row)
+
+    def update_antenna(self, antenna_id: int, patch: dict[str, Any]) -> dict[str, Any] | None:
+        existing = self.get_antenna(antenna_id)
+        if not existing:
+            return None
+        name = (patch["name"].strip() if "name" in patch and patch["name"] is not None else existing["name"])
+        description = (
+            patch["description"].strip()
+            if "description" in patch and patch["description"] is not None
+            else existing["description"]
+        )
+        nominal_gain_dbi = (
+            float(patch["nominal_gain_dbi"])
+            if "nominal_gain_dbi" in patch and patch["nominal_gain_dbi"] is not None
+            else existing["nominal_gain_dbi"]
+        )
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE antennas SET name = ?, description = ?, nominal_gain_dbi = ? WHERE id = ?",
+                (name, description, nominal_gain_dbi, antenna_id),
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM antennas WHERE id = ?", (antenna_id,)).fetchone()
+        return self._row_to_antenna(row) if row else None
+
+    def delete_antenna(self, antenna_id: int) -> bool:
+        """Remove antena de forma transacional, zerando FKs em coverages e links (A5)."""
+        with self._connect() as conn:
+            conn.execute("UPDATE coverages SET antenna_id = NULL WHERE antenna_id = ?", (antenna_id,))
+            conn.execute("UPDATE links SET tx_antenna_id = NULL WHERE tx_antenna_id = ?", (antenna_id,))
+            conn.execute("UPDATE links SET rx_antenna_id = NULL WHERE rx_antenna_id = ?", (antenna_id,))
+            cur = conn.execute("DELETE FROM antennas WHERE id = ?", (antenna_id,))
+            conn.commit()
+            return cur.rowcount > 0

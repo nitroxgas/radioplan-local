@@ -3,7 +3,10 @@ import { Play, XCircle, Trash2, Download, Printer, Crosshair, ArrowRight } from 
 import { api } from "../lib/api";
 import { dbmToUv, dbmToWatts, formatJobStatus, formatNum, formatWatts, uvToDbm, wattsToDbm } from "../lib/rfUnits";
 import { CombineCoveragePanel } from "./CombineCoveragePanel";
+import { AntennaPolar2D } from "./AntennaPolar2D";
 import type {
+  AntennaRecord,
+  BuiltinAntennaRecord,
   CombinedCoverageMode,
   CombinedCoverageRecord,
   CoverageJobStatus,
@@ -17,6 +20,8 @@ interface CoverageTabProps {
   sites: SiteRecord[];
   presets: PresetRecord[];
   coverages: CoverageRecord[];
+  antennas: AntennaRecord[];
+  builtinAntennas: BuiltinAntennaRecord[];
   activeCoverage: CoverageRecord | null;
   combinedList: CombinedCoverageRecord[];
   activeCombined: CombinedCoverageRecord | null;
@@ -46,6 +51,8 @@ export function CoverageTab({
   sites,
   presets,
   coverages,
+  antennas,
+  builtinAntennas,
   activeCoverage,
   combinedList,
   activeCombined,
@@ -89,7 +96,9 @@ export function CoverageTab({
   const [txGain, setTxGain] = useState("12");
   const [rxGain, setRxGain] = useState("3");
   const [antennaType, setAntennaType] = useState<"Omni" | "Ellipse" | "Cardio" | "Yagi">("Omni");
+  const [customAntennaId, setCustomAntennaId] = useState<number | null>(null);
   const [azimuth, setAzimuth] = useState("0");
+  const [tiltDeg, setTiltDeg] = useState("0");
   const [beamwidth, setBeamwidth] = useState("");
   const [frontToBack, setFrontToBack] = useState("");
   const [weakColor, setWeakColor] = useState("#ffff00");
@@ -313,21 +322,80 @@ export function CoverageTab({
         </div>
         <div>
           <label className="text-[10px] text-slate-400">Antena</label>
-          <select value={antennaType} onChange={(e) => setAntennaType(e.target.value as "Omni" | "Ellipse" | "Cardio" | "Yagi")} className="w-full rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100">
-            <option value="Omni">Omni</option>
-            <option value="Ellipse">Ellipse</option>
-            <option value="Cardio">Cardio</option>
-            <option value="Yagi">Yagi</option>
+          <select
+            data-testid="coverage-antenna-select"
+            value={customAntennaId !== null ? "custom:" + customAntennaId : "builtin:" + antennaType}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v.startsWith("custom:")) {
+                setCustomAntennaId(Number(v.slice(7)));
+              } else {
+                setCustomAntennaId(null);
+                setAntennaType(v.slice(8) as "Omni" | "Ellipse" | "Cardio" | "Yagi");
+              }
+            }}
+            className="w-full rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100"
+          >
+            <optgroup label="Padrões embutidos">
+              <option value="builtin:Omni">Omni</option>
+              <option value="builtin:Ellipse">Ellipse</option>
+              <option value="builtin:Cardio">Cardio</option>
+              <option value="builtin:Yagi">Yagi</option>
+            </optgroup>
+            {antennas.length > 0 && (
+              <optgroup label="Minhas antenas (.ant)">
+                {antennas.map((a) => (
+                  <option key={a.id} value={"custom:" + a.id}>
+                    {a.name} ({a.nominal_gain_dbi} dBi)
+                  </option>
+                ))}
+              </optgroup>
+            )}
           </select>
         </div>
         <div>
-          <label className="text-[10px] text-slate-400">Azimute / BW / F-B</label>
+          <label className="text-[10px] text-slate-400">Azimute / Tilt° (neg.=downtilt)</label>
           <div className="flex gap-1">
-            <input value={azimuth} onChange={(e) => setAzimuth(e.target.value)} placeholder="Az°" className="w-1/3 rounded border border-slate-700 bg-slate-950 px-1 py-1 text-slate-100" />
-            <input value={beamwidth} onChange={(e) => setBeamwidth(e.target.value)} placeholder="BW°" className="w-1/3 rounded border border-slate-700 bg-slate-950 px-1 py-1 text-slate-100" />
-            <input value={frontToBack} onChange={(e) => setFrontToBack(e.target.value)} placeholder="F/B" className="w-1/3 rounded border border-slate-700 bg-slate-950 px-1 py-1 text-slate-100" />
+            <input value={azimuth} onChange={(e) => setAzimuth(e.target.value)} placeholder="Az°" title="Azimute (°)" className="w-1/2 rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100" />
+            <input value={tiltDeg} onChange={(e) => setTiltDeg(e.target.value)} placeholder="Tilt°" title="Inclinação vertical (negativo = downtilt)" className="w-1/2 rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100" />
           </div>
         </div>
+        {customAntennaId === null && (
+          <div className="col-span-2 grid grid-cols-2 gap-1">
+            <input value={beamwidth} onChange={(e) => setBeamwidth(e.target.value)} placeholder="BW° (opcional)" className="rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100" />
+            <input value={frontToBack} onChange={(e) => setFrontToBack(e.target.value)} placeholder="F/B dB (opcional)" className="rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100" />
+          </div>
+        )}
+        {(() => {
+          const selCustom = customAntennaId !== null ? antennas.find((a) => a.id === customAntennaId) : null;
+          const selBuiltin = !selCustom ? builtinAntennas.find((b) => b.key === antennaType.toLowerCase()) : null;
+          const pat = selCustom || selBuiltin;
+          if (!pat) return null;
+          return (
+            <div className="col-span-2 flex items-center justify-between gap-2 rounded border border-slate-800 bg-slate-950/70 p-1.5">
+              <AntennaPolar2D
+                hAtten={pat.h_atten_db}
+                vAtten={pat.v_atten_db}
+                azimuthDeg={parseFloat(azimuth) || 0}
+                tiltDeg={parseFloat(tiltDeg) || 0}
+                compact
+              />
+              <div className="flex flex-1 flex-col gap-1 text-[10px] text-slate-300">
+                <div className="font-medium text-sky-300">{pat.name}</div>
+                <div>HPBW H: {pat.hpbw_h_deg.toFixed(0)}° • F/B: {pat.front_to_back_db.toFixed(1)} dB</div>
+                {selCustom && (
+                  <button
+                    type="button"
+                    onClick={() => setTxGain(String(selCustom.nominal_gain_dbi))}
+                    className="self-start rounded border border-sky-700 bg-sky-950/50 px-1.5 py-0.5 text-[10px] text-sky-300 hover:bg-sky-900/50"
+                  >
+                    Aplicar ganho ({selCustom.nominal_gain_dbi} dBi)
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })()}
         <div>
           <label className="text-[10px] text-slate-400">Sensibilidade (dBm)</label>
           <input value={weakDbmText} onChange={(e) => onEditWeakDbm(e.target.value)} className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-100" />

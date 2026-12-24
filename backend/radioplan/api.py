@@ -11,11 +11,12 @@ from typing import Any, Literal
 
 import numpy as np
 
-from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field, model_validator
 
-from .coords import parse_coordinate
+from .antennas import MAX_ANT_BYTES, builtin_antennas_payload, parse_ant_bytes, serialize_ant_text
+from .coords import azimuth_tn, parse_coordinate
 from .coverage import (
     RESOLUTION_PRESETS,
     JobManager,
@@ -32,7 +33,7 @@ from .coverage_combine import (
 from .csv_io import CsvFormat, decode_csv_bytes, export_sites_csv, parse_sites_csv
 from .db import DEFAULT_COVERAGES_DIR, DEFAULT_DB_PATH, Database
 from .dem import DEFAULT_CACHE_DIR, DemClient, DemError
-from .rf import ItmPropagationEngine, LinkParams, Site, make_antenna, uv_to_dbm
+from .rf import CustomAntPattern, ItmPropagationEngine, LinkParams, Site, make_antenna, uv_to_dbm
 
 
 # ------------------------------------------------------------ Schemas Pydantic
@@ -111,11 +112,17 @@ class LinkCalcIn(BaseModel):
     use_two_rays: bool = False
     step_m: float = Field(default=10.0, gt=0)
     tx_antenna_type: Literal["Omni", "Ellipse", "Cardio", "Yagi"] | None = None
+    tx_antenna_id: int | None = None
+    tx_auto_align: bool = True
     tx_antenna_azimuth_deg: float = 0.0
     tx_antenna_tilt_deg: float = 0.0
+    tx_tilt_deg: float | None = None
     rx_antenna_type: Literal["Omni", "Ellipse", "Cardio", "Yagi"] | None = None
+    rx_antenna_id: int | None = None
+    rx_auto_align: bool = True
     rx_antenna_azimuth_deg: float = 0.0
     rx_antenna_tilt_deg: float = 0.0
+    rx_tilt_deg: float | None = None
 
 
 class LinkSaveIn(LinkCalcIn):
@@ -143,8 +150,10 @@ class CoverageJobIn(BaseModel):
     reliability_pct: float = Field(default=70.0, gt=0, lt=100)
     use_two_rays: bool = False
     antenna_type: Literal["Omni", "Ellipse", "Cardio", "Yagi"] = "Omni"
+    antenna_id: int | None = None
     antenna_azimuth_deg: float = 0.0
     antenna_tilt_deg: float = 0.0
+    tilt_deg: float | None = None
     h_beamwidth_deg: float | None = Field(default=None, gt=0, le=360)
     v_beamwidth_deg: float | None = Field(default=None, gt=0, le=360)
     front_to_back_db: float | None = Field(default=None, ge=0, le=60)
@@ -221,10 +230,18 @@ def _serialize_link_result(
         "min_clearance_m": round(res.min_clearance_m, 2),
         "min_clearance_pct": round(res.min_clearance_pct, 2),
         "worst_obstruction_distance_m": round(res.worst_obstruction_distance_m, 2),
+        "tx_antenna_atten_db": round(res.tx_antenna_atten_db, 3),
+        "rx_antenna_atten_db": round(res.rx_antenna_atten_db, 3),
         "kwx": res.kwx,
         "warnings": res.warnings,
         "profile": profile_points,
     }
+
+
+class AntennaPatchIn(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = None
+    nominal_gain_dbi: float | None = None
 
 
 class CoverageCombineIn(BaseModel):
@@ -473,15 +490,64 @@ def create_app(
         }
         return tx, rx, meta
 
+    def _build_link_pattern(
+        antenna_id: int | None,
+        antenna_type: str | None,
+        auto_align: bool,
+        manual_az_deg: float,
+        link_az_deg: float,
+        tilt_deg_opt: float | None,
+        legacy_tilt_deg: float,
+        side_label: str,
+    ):
+        eff_tilt = tilt_deg_opt if tilt_deg_opt is not None else legacy_tilt_deg
+        has_explicit_tilt = (tilt_deg_opt is not None) or (abs(legacy_tilt_deg) > 1e-9)
+        if antenna_id is not None:
+            ant = db.get_antenna(antenna_id)
+            if not ant:
+                raise HTTPException(status_code=404, detail=f"{side_label}_antenna_id={antenna_id} não encontrado")
+            if auto_align and not has_explicit_tilt:
+                # Apontamento automático completo no boresight (0 dB de atenuação — A4)
+                return None
+            return CustomAntPattern(
+                azimuth_deg=link_az_deg if auto_align else manual_az_deg,
+                tilt_deg=eff_tilt,
+                h_atten_db=tuple(float(x) for x in ant["h_atten_db"]),
+                v_atten_db=tuple(float(x) for x in ant["v_atten_db"]) if ant["v_atten_db"] is not None else None,
+            )
+        if antenna_type:
+            if auto_align and not has_explicit_tilt:
+                return None
+            return make_antenna(
+                antenna_type,
+                azimuth_deg=link_az_deg if auto_align else manual_az_deg,
+                tilt_deg=eff_tilt,
+            )
+        return None
+
     def _run_link(body: LinkCalcIn) -> tuple[dict[str, Any], dict[str, Any]]:
         tx, rx, meta = _resolve_link_endpoints(body)
-        tx_pat = (
-            make_antenna(body.tx_antenna_type, azimuth_deg=body.tx_antenna_azimuth_deg, tilt_deg=body.tx_antenna_tilt_deg)
-            if body.tx_antenna_type else None
+        az_tx_to_rx = azimuth_tn(tx.lat, tx.lon, rx.lat, rx.lon)
+        az_rx_to_tx = azimuth_tn(rx.lat, rx.lon, tx.lat, tx.lon)
+        tx_pat = _build_link_pattern(
+            body.tx_antenna_id,
+            body.tx_antenna_type,
+            body.tx_auto_align,
+            body.tx_antenna_azimuth_deg,
+            az_tx_to_rx,
+            body.tx_tilt_deg,
+            body.tx_antenna_tilt_deg,
+            "tx",
         )
-        rx_pat = (
-            make_antenna(body.rx_antenna_type, azimuth_deg=body.rx_antenna_azimuth_deg, tilt_deg=body.rx_antenna_tilt_deg)
-            if body.rx_antenna_type else None
+        rx_pat = _build_link_pattern(
+            body.rx_antenna_id,
+            body.rx_antenna_type,
+            body.rx_auto_align,
+            body.rx_antenna_azimuth_deg,
+            az_rx_to_tx,
+            body.rx_tilt_deg,
+            body.rx_antenna_tilt_deg,
+            "rx",
         )
         sens_dbm = body.rx_sensitivity_dbm
         if sens_dbm is None:
@@ -534,6 +600,8 @@ def create_app(
             "description": body.description,
             "tx_site_id": body.tx_site_id,
             "rx_site_id": body.rx_site_id,
+            "tx_antenna_id": body.tx_antenna_id,
+            "rx_antenna_id": body.rx_antenna_id,
             "tx_name": meta["tx_name"],
             "tx_lat": meta["tx_lat"],
             "tx_lon": meta["tx_lon"],
@@ -604,6 +672,14 @@ def create_app(
         req_dict["lat"] = lat
         req_dict["lon"] = lon
         req_dict["site_name"] = site_name
+        if body.tilt_deg is not None:
+            req_dict["antenna_tilt_deg"] = float(body.tilt_deg)
+        if body.antenna_id is not None:
+            ant = db.get_antenna(body.antenna_id)
+            if not ant:
+                raise HTTPException(status_code=404, detail=f"antenna_id={body.antenna_id} não encontrado")
+            req_dict["custom_h_atten"] = ant["h_atten_db"]
+            req_dict["custom_v_atten"] = ant["v_atten_db"]
         job = _get_jobs().submit(req_dict)
         return job.to_dict()
 
@@ -881,6 +957,70 @@ def create_app(
     ) -> dict[str, Any]:
         p = _safe_coverage_file(coverage_id, "grid_relpath")
         return sample_coverage(p, lat, lon)
+
+    # ------------------------------------------------------------ Antennas .ant (Marco 5 — A1–A6)
+    @app.get("/api/antennas/builtins")
+    def list_builtin_antennas() -> list[dict[str, Any]]:
+        return builtin_antennas_payload()
+
+    @app.get("/api/antennas")
+    def list_antennas() -> list[dict[str, Any]]:
+        return db.list_antennas()
+
+    @app.post("/api/antennas/upload", status_code=201)
+    async def upload_antenna(
+        file: UploadFile = File(...),
+        name: str | None = Form(default=None),
+        description: str = Form(default=""),
+        nominal_gain_dbi: float = Form(default=0.0),
+    ) -> dict[str, Any]:
+        raw = await file.read(MAX_ANT_BYTES + 1)
+        if len(raw) > MAX_ANT_BYTES:
+            raise HTTPException(status_code=422, detail="arquivo .ant excede o limite máximo de 512 KB")
+        try:
+            parsed = parse_ant_bytes(raw, filename=file.filename or "antena.ant")
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        final_name = (name or "").strip() or Path(parsed["original_filename"]).stem or "Antena .ant"
+        return db.create_antenna({
+            **parsed,
+            "name": final_name,
+            "description": description,
+            "nominal_gain_dbi": float(nominal_gain_dbi),
+        })
+
+    @app.get("/api/antennas/{antenna_id:int}")
+    def get_antenna(antenna_id: int) -> dict[str, Any]:
+        ant = db.get_antenna(antenna_id)
+        if not ant:
+            raise HTTPException(status_code=404, detail="antena não encontrada")
+        return ant
+
+    @app.patch("/api/antennas/{antenna_id:int}")
+    def patch_antenna(antenna_id: int, body: AntennaPatchIn) -> dict[str, Any]:
+        ant = db.update_antenna(antenna_id, body.model_dump(exclude_unset=True))
+        if not ant:
+            raise HTTPException(status_code=404, detail="antena não encontrada")
+        return ant
+
+    @app.delete("/api/antennas/{antenna_id:int}")
+    def delete_antenna(antenna_id: int) -> dict[str, Any]:
+        if not db.delete_antenna(antenna_id):
+            raise HTTPException(status_code=404, detail="antena não encontrada")
+        return {"deleted": True, "id": antenna_id}
+
+    @app.get("/api/antennas/{antenna_id:int}/download.ant")
+    def download_antenna_ant(antenna_id: int) -> Response:
+        ant = db.get_antenna(antenna_id)
+        if not ant:
+            raise HTTPException(status_code=404, detail="antena não encontrada")
+        text = serialize_ant_text(ant["h_atten_db"], ant["v_atten_db"], name=ant["name"])
+        fname = f"antena_{antenna_id}.ant"
+        return PlainTextResponse(
+            content=text,
+            media_type="text/plain; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+        )
 
     # ------------------------------------------------------------ SPA static_app (F1)
     resolved_static = (

@@ -32,7 +32,7 @@ from PIL import Image
 
 from .coords import EARTH_RADIUS_M, destination_point
 from .dem import DEFAULT_CACHE_DIR, DemClient
-from .rf import ItmPropagationEngine, LinkParams, Site, dbm_to_uv, make_antenna
+from .rf import CustomAntPattern, ItmPropagationEngine, LinkParams, Site, dbm_to_uv, make_antenna
 
 RESOLUTION_PRESETS: dict[str, tuple[int, int]] = {
     "rapida": (180, 60),
@@ -76,15 +76,24 @@ def _compute_radial_batch(args: tuple) -> tuple[list[int], np.ndarray, np.ndarra
     engine = ItmPropagationEngine(dem)
     tx_site = Site(tx_lat, tx_lon, tx_h_m)
 
-    ant_type = params_dict.get("antenna_type", "Omni")
-    ant_kwargs: dict[str, Any] = {
-        "azimuth_deg": float(params_dict.get("antenna_azimuth_deg", 0.0)),
-        "tilt_deg": float(params_dict.get("antenna_tilt_deg", 0.0)),
-    }
-    for opt_k in ("h_beamwidth_deg", "v_beamwidth_deg", "front_to_back_db"):
-        if params_dict.get(opt_k) is not None:
-            ant_kwargs[opt_k] = float(params_dict[opt_k])
-    tx_pat = make_antenna(ant_type, **ant_kwargs)
+    if params_dict.get("custom_h_atten") is not None:
+        v_raw = params_dict.get("custom_v_atten")
+        tx_pat = CustomAntPattern(
+            azimuth_deg=float(params_dict.get("antenna_azimuth_deg", 0.0)),
+            tilt_deg=float(params_dict.get("antenna_tilt_deg", 0.0)),
+            h_atten_db=tuple(float(x) for x in params_dict["custom_h_atten"]),
+            v_atten_db=tuple(float(x) for x in v_raw) if v_raw is not None else None,
+        )
+    else:
+        ant_type = params_dict.get("antenna_type", "Omni")
+        ant_kwargs: dict[str, Any] = {
+            "azimuth_deg": float(params_dict.get("antenna_azimuth_deg", 0.0)),
+            "tilt_deg": float(params_dict.get("antenna_tilt_deg", 0.0)),
+        }
+        for opt_k in ("h_beamwidth_deg", "v_beamwidth_deg", "front_to_back_db"):
+            if params_dict.get(opt_k) is not None:
+                ant_kwargs[opt_k] = float(params_dict[opt_k])
+        tx_pat = make_antenna(ant_type, **ant_kwargs)
     lp = LinkParams(
         freq_mhz=float(params_dict["freq_mhz"]),
         tx_power_w=float(params_dict["tx_power_w"]),
@@ -647,7 +656,9 @@ class JobManager:
                 "max_range_km": max_range_km,
                 "weak_threshold_dbm": weak_thr,
                 "strong_threshold_dbm": strong_thr,
-                "params": req,
+                "antenna_id": req.get("antenna_id"),
+                "tilt_deg": float(req.get("antenna_tilt_deg", 0.0)),
+                "params": {k: v for k, v in req.items() if k not in ("custom_h_atten", "custom_v_atten")},
                 "north": bounds["north"],
                 "south": bounds["south"],
                 "east": bounds["east"],

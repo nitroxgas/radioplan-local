@@ -333,6 +333,44 @@ class Yagi(AntennaPattern):
         return -min(12.0 * x * x, self.front_to_back_db)
 
 
+@dataclass
+class CustomAntPattern(AntennaPattern):
+    """Padrão customizado carregado de arquivo .ant (Radio Mobile) — Marco 5 (A4).
+
+    Não aplica clamp por -front_to_back_db, preservando nulos laterais profundos reais.
+    Convenção: tilt_deg < 0 = inclinação para baixo (downtilt), > 0 = para cima.
+    """
+    h_atten_db: tuple[float, ...] = field(default_factory=lambda: tuple([0.0] * 360))
+    v_atten_db: tuple[float, ...] | None = None
+
+    def horizontal_rel_db(self, off_axis_deg: float) -> float:
+        rel_az = off_axis_deg % 360.0
+        i0 = int(math.floor(rel_az)) % 360
+        i1 = (i0 + 1) % 360
+        frac = rel_az - math.floor(rel_az)
+        h0 = self.h_atten_db[i0]
+        h1 = self.h_atten_db[i1]
+        return -(h0 + frac * (h1 - h0))
+
+    def vertical_rel_db(self, off_axis_deg: float) -> float:
+        if self.v_atten_db is None:
+            return 0.0
+        elev = max(-90.0, min(90.0, off_axis_deg))
+        pos = elev + 90.0
+        i0 = int(math.floor(pos))
+        i1 = min(180, i0 + 1)
+        frac = pos - i0
+        v0 = self.v_atten_db[i0]
+        v1 = self.v_atten_db[i1]
+        return -(v0 + frac * (v1 - v0))
+
+    def relative_gain_db(self, azimuth_deg: float, elevation_deg: float = 0.0) -> float:
+        rel_az = (azimuth_deg - self.azimuth_deg) % 360.0
+        rel_elev = max(-90.0, min(90.0, elevation_deg - self.tilt_deg))
+        g = self.horizontal_rel_db(rel_az) + self.vertical_rel_db(rel_elev)
+        return min(0.0, g)
+
+
 ANTENNA_TYPES = {"omni": Omni, "ellipse": Ellipse, "cardio": Cardio, "yagi": Yagi}
 
 
@@ -415,6 +453,8 @@ class LinkResult:
     worst_obstruction_distance_m: float
     kwx: int
     warnings: list[str] = field(default_factory=list)
+    tx_antenna_atten_db: float = 0.0
+    rx_antenna_atten_db: float = 0.0
     profile_elevations: list[float] = field(default_factory=list)
     fresnel: FresnelAnalysis | None = None
 
@@ -511,6 +551,8 @@ class ItmPropagationEngine(PropagationEngine):
             worst_obstruction_distance_m=fr.worst_distance_m,
             kwx=itm.kwx,
             warnings=list(itm.warnings),
+            tx_antenna_atten_db=round(max(0.0, -pat_tx), 4),
+            rx_antenna_atten_db=round(max(0.0, -pat_rx), 4),
             profile_elevations=elev,
             fresnel=fr,
         )
