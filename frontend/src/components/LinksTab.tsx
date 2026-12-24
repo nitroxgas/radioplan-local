@@ -3,6 +3,7 @@ import { Save, Copy, Trash2, AlertTriangle, Plus, Pencil, FileText, X } from "lu
 import type maplibregl from "maplibre-gl";
 import { downloadBlob } from "../lib/mapExport";
 import { api } from "../lib/api";
+import { sortSitesAlpha } from "../lib/siteSort";
 import {
   dbmToUv,
   dbmToWatts,
@@ -489,7 +490,7 @@ export function LinksTab({
             className="w-full rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100"
           >
             <option value="">Selecione TX...</option>
-            {sites.map((s) => (
+            {sortSitesAlpha(sites).map((s) => (
               <option key={s.id} value={s.id}>{s.name}</option>
             ))}
           </select>
@@ -505,7 +506,7 @@ export function LinksTab({
             className="w-full rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100"
           >
             <option value="">{customRx ? `Ponto: ${customRx.name}` : "Selecione RX..."}</option>
-            {sites.map((s) => (
+            {sortSitesAlpha(sites).map((s) => (
               <option key={s.id} value={s.id}>{s.name}</option>
             ))}
           </select>
@@ -688,6 +689,63 @@ export function LinksTab({
 
       {/* Perfil de Elevação interativo */}
       <ProfileChart points={result?.profile ?? []} onHoverPoint={onHoverProfilePoint} />
+
+      {/* Veredito de Viabilidade em Campo (UX-2) */}
+      {result?.field_verdict && (
+        <div
+          data-testid="field-verdict-card"
+          className={`rounded-lg border p-2.5 ${
+            result.field_verdict.status === "bom"
+              ? "border-emerald-600/70 bg-emerald-950/40"
+              : result.field_verdict.status === "marginal"
+              ? "border-amber-600/70 bg-amber-950/40"
+              : "border-red-600/70 bg-red-950/40"
+          }`}
+        >
+          <div className="mb-1 flex items-center justify-between gap-2">
+            <span className="font-semibold text-slate-200">Veredito de Viabilidade em Campo</span>
+            <span
+              data-testid="field-verdict-label"
+              className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                result.field_verdict.status === "bom"
+                  ? "bg-emerald-500 text-slate-950"
+                  : result.field_verdict.status === "marginal"
+                  ? "bg-amber-400 text-slate-950"
+                  : "bg-red-500 text-white"
+              }`}
+            >
+              {result.field_verdict.label}
+            </span>
+          </div>
+          <div data-testid="field-verdict-summary" className="text-[11px] text-slate-100">
+            {result.field_verdict.summary}
+          </div>
+          {result.field_verdict.factors.length > 0 && (
+            <ul className="mt-1.5 grid grid-cols-1 gap-0.5 text-[10px] text-slate-300 sm:grid-cols-2">
+              {result.field_verdict.factors.map((f) => (
+                <li key={f.key}>
+                  <span
+                    className={
+                      f.status === "ok"
+                        ? "text-emerald-300"
+                        : f.status === "ruim"
+                        ? "text-red-300"
+                        : f.status === "atencao" || f.status === "nao_avaliado"
+                        ? "text-amber-300"
+                        : "text-slate-400"
+                    }
+                  >
+                    ●
+                  </span>{" "}
+                  {f.label}: <b>{typeof f.value === "boolean" ? (f.value ? "Livre" : "Obstruída") : f.value === null ? (f.key === "fresnel_clearance_pct" ? "não avaliada" : "—") : String(f.value)}</b>
+                  {f.unit ? ` ${f.unit}` : ""}
+                  {f.status === "nao_avaliado" && f.detail ? ` — ${f.detail}` : ""}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
 
       {/* Cartão de Métricas PT-BR */}
       {result && (

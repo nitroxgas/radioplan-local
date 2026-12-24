@@ -40,6 +40,7 @@ from .clutter import (
     clutter_terminal_loss_db,
 )
 from .dem import DEFAULT_CACHE_DIR, DemClient, DemError
+from .link_verdict import attach_field_verdict
 from .meshmonitor import (
     MeshMonitorBusyError,
     MeshMonitorClient,
@@ -255,6 +256,14 @@ class CoverageJobIn(BaseModel):
 
 
 # ------------------------------------------------------------ Helpers
+def _ensure_link_verdict(link: dict[str, Any]) -> dict[str, Any]:
+    """Enlace salvo/legado: calcula field_verdict dinamicamente (sem migração do SQLite)."""
+    res = link.get("result")
+    if isinstance(res, dict) and "fade_margin_db" in res:
+        attach_field_verdict(res)
+    return link
+
+
 def _serialize_link_result(
     res,
     tx_lat: float | None = None,
@@ -794,6 +803,7 @@ def create_app(
                 out.setdefault("warnings", []).append(
                     "Dados de clutter indisponíveis no cache local (modo offline) para um ou mais terminais; perda de clutter aplicada apenas onde disponível."
                 )
+        attach_field_verdict(out)
         return out, meta
 
     @app.post("/api/links/calculate")
@@ -807,14 +817,17 @@ def create_app(
         freq_min: float | None = None,
         freq_max: float | None = None,
     ) -> list[dict[str, Any]]:
-        return db.list_links(q=q, freq_min=freq_min, freq_max=freq_max)
+        links = db.list_links(q=q, freq_min=freq_min, freq_max=freq_max)
+        for lk in links:
+            _ensure_link_verdict(lk)
+        return links
 
     @app.post("/api/links", status_code=201)
     def create_link(body: LinkSaveIn) -> dict[str, Any]:
         result, meta = _run_link(body)
         # salva resumo sem repetir centenas de pontos de perfil no banco
         summary = {k: v for k, v in result.items() if k != "profile"}
-        return db.create_link({
+        return _ensure_link_verdict(db.create_link({
             "name": body.name,
             "description": body.description,
             "tx_site_id": body.tx_site_id,
@@ -832,7 +845,7 @@ def create_app(
             "freq_mhz": body.freq_mhz,
             "params": body.model_dump(),
             "result": summary,
-        })
+        }))
 
     @app.post("/api/links/export.pdf")
     def export_link_pdf_ad_hoc(body: LinkPdfIn) -> Response:
@@ -864,7 +877,7 @@ def create_app(
         link = db.get_link(link_id)
         if not link:
             raise HTTPException(status_code=404, detail="enlace não encontrado")
-        return link
+        return _ensure_link_verdict(link)
 
     @app.put("/api/links/{link_id}")
     def update_link(link_id: int, body: LinkSaveIn) -> dict[str, Any]:
@@ -872,7 +885,7 @@ def create_app(
             raise HTTPException(status_code=404, detail="enlace não encontrado")
         result, meta = _run_link(body)
         summary = {k: v for k, v in result.items() if k != "profile"}
-        updated = db.update_link(link_id, {
+        updated = _ensure_link_verdict(db.update_link(link_id, {
             "name": body.name,
             "description": body.description,
             "tx_site_id": body.tx_site_id,
@@ -890,7 +903,7 @@ def create_app(
             "freq_mhz": body.freq_mhz,
             "params": body.model_dump(),
             "result": summary,
-        })
+        }))
         assert updated is not None
         return updated
 
@@ -923,6 +936,7 @@ def create_app(
         except Exception:
             # Degradação graciosa se offline sem tile DEM (nunca 500 — P2)
             profile = None
+        attach_field_verdict(result)
         tx_aid = link.get("tx_antenna_id") or params.get("tx_antenna_id")
         rx_aid = link.get("rx_antenna_id") or params.get("rx_antenna_id")
         tx_ant_name = db.get_antenna(int(tx_aid))["name"] if tx_aid and db.get_antenna(int(tx_aid)) else None

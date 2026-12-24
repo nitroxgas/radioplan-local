@@ -427,4 +427,34 @@ def build_link_pdf(
             f"+{cl_loss:.2f} dB  (TX: {tx_lbl}  •  RX: {rx_lbl})",
         ))
     _draw_kv_table(pdf, "Balanço de Enlace RF", rows_rf)
+
+    verdict = result.get("field_verdict")
+    if not isinstance(verdict, dict):
+        from .link_verdict import verdict_from_link_result
+        verdict = verdict_from_link_result(result)
+    status = verdict.get("status")
+    color = {"bom": (22, 128, 61), "marginal": (180, 120, 10), "ruim": (185, 28, 28)}.get(status, (15, 23, 42))
+    pdf.set_font("DejaVu", "B", 10)
+    pdf.set_text_color(15, 23, 42)
+    pdf.cell(0, 6.5, "Veredito de Viabilidade em Campo", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("DejaVu", "B", 9.5)
+    pdf.set_text_color(*color)
+    pdf.cell(0, 6, str(verdict.get("label", "")), new_x="LMARGIN", new_y="NEXT")
+    pdf.set_text_color(15, 23, 42)
+    pdf.set_font("DejaVu", "", 8.5)
+    pdf.multi_cell(0, 5, str(verdict.get("summary", "")), new_x="LMARGIN", new_y="NEXT")
+    factor_parts: list[str] = []
+    for f in verdict.get("factors") or []:
+        val = f.get("value")
+        if isinstance(val, bool):
+            val_txt = "Livre" if val else "Obstruída"
+        elif val is None:
+            val_txt = "não avaliada" if f.get("key") == "fresnel_clearance_pct" else "—"
+        else:
+            val_txt = f"{val}"
+        unit = f.get("unit") or ""
+        factor_parts.append(f"{f.get('label', '')}: {val_txt}{(' ' + unit) if unit else ''}")
+    pdf.set_font("DejaVu", "", 8)
+    pdf.multi_cell(0, 4.6, "Fatores avaliados — " + "  •  ".join(factor_parts), new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(2)
     return bytes(pdf.output())

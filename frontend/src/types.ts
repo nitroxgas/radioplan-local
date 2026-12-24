@@ -83,6 +83,25 @@ export interface LinkResultData {
   clutter_rx_label?: string;
   clutter_source?: string;
   profile?: ProfilePoint[];
+  field_verdict?: FieldVerdict;
+}
+
+export type FieldVerdictStatus = "bom" | "marginal" | "ruim";
+
+export interface FieldVerdictFactor {
+  key: string;
+  label: string;
+  value: number | string | boolean | null;
+  unit: string;
+  status: string;
+  detail: string;
+}
+
+export interface FieldVerdict {
+  status: FieldVerdictStatus;
+  label: string;
+  summary: string;
+  factors: FieldVerdictFactor[];
 }
 
 export interface LinkRecord {

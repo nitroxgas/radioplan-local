@@ -1,0 +1,9 @@
+[UX-1 TX options] ["Água","Bairro","Érico","Faro","Ilha Norte","Morro da Cruz","Nó 2","Nó 10","zeta"]
+[UX-1 RX options] ["Água","Bairro","Érico","Faro","Ilha Norte","Morro da Cruz","Nó 2","Nó 10","zeta"]
+[UX-1 Coverage site options] ["Água","Bairro","Érico","Faro","Ilha Norte","Morro da Cruz","Nó 2","Nó 10","zeta"]
+[UX-2 UI label] Margem apertada / Marginal para campo
+[UX-2 UI summary] Margem apertada / Marginal para campo: margem de desvanecimento +16.06 dB; sinal RX -101.40 dBm vs sensibilidade -117.46 dBm; folga mínima da 1ª zona de Fresnel 7%.
+[UX-2 API verdict] {"status":"marginal","label":"Margem apertada / Marginal para campo","margin":16.063,"fresnel_pct":6.84}
+[UX-2 PDF] tem título: true | tem rótulo: true | tem resumo: true | '?' = 0
+consoleErrors: 0 pageErrors: 0 badHttp: 0
+SMOKE_UX1_CDP_PASS

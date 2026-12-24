@@ -3,6 +3,7 @@ import { Play, XCircle, Trash2, Download, Printer, Crosshair, ArrowRight, Pencil
 import type maplibregl from "maplibre-gl";
 import { composeMapPng, downloadBlob, downloadDataUrl } from "../lib/mapExport";
 import { api } from "../lib/api";
+import { sortSitesAlpha } from "../lib/siteSort";
 import { dbmToUv, dbmToWatts, formatJobStatus, formatNum, formatWatts, uvToDbm, wattsToDbm } from "../lib/rfUnits";
 import { CombineCoveragePanel } from "./CombineCoveragePanel";
 import { AntennaPolar2D } from "./AntennaPolar2D";
@@ -473,7 +474,7 @@ export function CoverageTab({
           <label className="text-[10px] text-slate-400">Site Central</label>
           <select value={siteId} onChange={(e) => setSiteId(e.target.value)} className="w-full rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100">
             <option value="">Selecione o site...</option>
-            {sites.map((s) => (
+            {sortSitesAlpha(sites).map((s) => (
               <option key={s.id} value={s.id}>{s.name}</option>
             ))}
           </select>

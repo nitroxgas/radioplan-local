@@ -40,9 +40,10 @@ def _extract_pdf_text(pdf_bytes: bytes, tmp_path: Path, name: str) -> str:
     p = tmp_path / name
     p.write_bytes(pdf_bytes)
     proc = subprocess.run(
-        ["pdftotext", str(p), "-"],
+        ["pdftotext", "-enc", "UTF-8", str(p), "-"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=True,
     )
     return proc.stdout

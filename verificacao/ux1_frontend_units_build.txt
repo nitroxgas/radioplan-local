@@ -1,0 +1,50 @@
+
+> radioplan-frontend@0.3.0 test:units
+> node --experimental-strip-types --test src/lib/rfUnits.test.ts src/lib/antennaGeometry.test.ts src/lib/mapExportHelpers.test.ts src/lib/meshmonitorHelpers.test.ts src/lib/siteSort.test.ts
+
+✔ rotação polar e interpolação circular 359° -> 0° (0.740231ms)
+✔ sampleVerticalAtten usa plano real ou estimativa suave quando nulo (0.198737ms)
+✔ build3DMeshQuads gera 36x18=648 quads ordenados por profundidade e reage à câmera (4.704524ms)
+✔ NB1: isPixelArrayBlankOrBlack exige >= 85% vazio/preto e não dá falso positivo em mapas reais (5.431562ms)
+✔ NB2: computeMetricScaleBar escolhe valores métricos redondos (1/2/5 * 10^n) (0.248198ms)
+✔ NB5: layoutMarkerLabels evita colisão entre rótulos de 2+ sites muito próximos (0.411596ms)
+✔ formatDiffSummary formata diffs em PT-BR (0.809918ms)
+✔ filterPreviewItems filtra por ação e busca (0.176119ms)
+✔ tokenPlaceholder nunca expõe segredo e indica fonte (0.10462ms)
+✔ protectedFieldsFromLink inclui elevation (D-4) (0.530243ms)
+✔ conversões 50 ohm coerentes com M1 (0.728802ms)
+✔ round-trip W <-> dBm e dBm <-> uV sem drift (20 alternâncias) (0.17088ms)
+✔ NB6: formatWatts adaptativo nunca exibe '0' para potência muito baixa (0.258958ms)
+✔ entradas inválidas rejeitadas (0.223469ms)
+✔ sortSitesAlpha não muta o array original (7.386114ms)
+✔ sortSitesAlpha respeita acentos pt-BR (0.207143ms)
+✔ sortSitesAlpha ordena números naturalmente (0.154922ms)
+✔ sortSitesAlpha é case-insensitive (0.131467ms)
+✔ sortSitesAlpha desempata homônimos por id (0.17ms)
+ℹ tests 19
+ℹ suites 0
+ℹ pass 19
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 115.138931
+
+> radioplan-frontend@0.3.0 build
+> vite build
+
+vite v6.4.6 building for production...
+transforming...
+✓ 1650 modules transformed.
+rendering chunks...
+computing gzip size...
+../backend/radioplan/static_app/index.html                     0.83 kB │ gzip:   0.50 kB
+../backend/radioplan/static_app/assets/index-CGwGuva1.css     92.03 kB │ gzip:  14.90 kB
+../backend/radioplan/static_app/assets/index-Bnrskz93.js   1,459.37 kB │ gzip: 398.70 kB
+
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-manualchunks
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+✓ built in 3.81s
+rc=0

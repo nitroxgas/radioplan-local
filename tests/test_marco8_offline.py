@@ -220,7 +220,8 @@ def test_marco8_fluxo_completo_filtros_protecao_d4_r1_r2_r5_e_zero_vazamento(
             # Verificar permissão 0600 do arquivo de token
             tok_file = tmp_path / "secrets" / "meshmonitor.token"
             assert tok_file.is_file()
-            assert stat.S_IMODE(tok_file.stat().st_mode) == 0o600
+            if os.name != "nt":
+                assert stat.S_IMODE(tok_file.stat().st_mode) == 0o600
 
             # Testar conexão
             r_test = client.post("/api/integrations/meshmonitor/test")
