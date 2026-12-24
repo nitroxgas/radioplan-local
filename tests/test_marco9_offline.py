@@ -110,6 +110,7 @@ def _setup_multiuser(tmp_path: Path, **app_kwargs: Any):
         json={"username": "admin", "password": "AdminPassword123!", "display_name": "Admin"},
     )
     assert r.status_code == 201, r.text
+    admin.headers["X-CSRF-Token"] = r.json()["user"]["csrf_token"]
 
     # Register and approve user_a and user_b
     for uname, client in (("alice", user_a), ("bob", user_b)):
@@ -123,6 +124,7 @@ def _setup_multiuser(tmp_path: Path, **app_kwargs: Any):
         assert ra.status_code == 200, ra.text
         rl = client.post("/api/auth/login", json={"username": uname, "password": f"{uname}Password123!"})
         assert rl.status_code == 200, rl.text
+        client.headers["X-CSRF-Token"] = rl.json()["user"]["csrf_token"]
 
     return app, db_path, anon, admin, user_a, user_b, stack
 
@@ -257,7 +259,9 @@ def test_m9_2_auth_lifecycle_anti_enumeration_admin_and_reset(tmp_path: Path, mo
     assert user_a.get("/api/auth/me").json()["authenticated"] is False
     # Reabilitar e logar novamente
     assert admin.post(f"/api/admin/users/{alice_id}/enable").status_code == 200
-    assert user_a.post("/api/auth/login", json={"username": "alice", "password": "alicePassword123!"}).status_code == 200
+    _r_l1 = user_a.post("/api/auth/login", json={"username": "alice", "password": "alicePassword123!"})
+    assert _r_l1.status_code == 200
+    user_a.headers["X-CSRF-Token"] = _r_l1.json()["user"]["csrf_token"]
 
     # 7. Change-password revoga outras sessões
     alice_sess2 = _new_client(app, _stack)
@@ -287,7 +291,9 @@ def test_m9_2_auth_lifecycle_anti_enumeration_admin_and_reset(tmp_path: Path, mo
     r_rst2 = anon.post("/api/auth/reset-password", json={"username": "alice", "code": code, "new_password": "ResetAlicePassword98!"})
     assert r_rst2.status_code == 400
     # Login com nova senha funciona
-    assert user_a.post("/api/auth/login", json={"username": "alice", "password": "ResetAlicePassword99!"}).status_code == 200
+    _r_l2 = user_a.post("/api/auth/login", json={"username": "alice", "password": "ResetAlicePassword99!"})
+    assert _r_l2.status_code == 200
+    user_a.headers["X-CSRF-Token"] = _r_l2.json()["user"]["csrf_token"]
 
     # Código expirado -> 400
     r_rc2 = admin.post(f"/api/admin/users/{alice_id}/reset-code")

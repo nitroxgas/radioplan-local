@@ -73,7 +73,9 @@ def test_m10_1_auth_me_fields_and_can_write_across_all_resources(tmp_path: Path,
         offline=True,
     )
     with TestClient(app) as anon, TestClient(app) as admin, TestClient(app) as user_a:
-        assert admin.post("/api/auth/bootstrap", json={"username": "admin", "password": "AdminPassword123!"}).status_code == 201
+        _r_b1 = admin.post("/api/auth/bootstrap", json={"username": "admin", "password": "AdminPassword123!"})
+        assert _r_b1.status_code == 201
+        admin.headers["X-CSRF-Token"] = _r_b1.json()["user"]["csrf_token"]
 
         # Anônimo: max_user_resolution == 'media', pending_users_count == 0
         me_anon = anon.get("/api/auth/me").json()
@@ -95,7 +97,9 @@ def test_m10_1_auth_me_fields_and_can_write_across_all_resources(tmp_path: Path,
         alice_id = r_a.json()["user"]["id"]
         assert admin.post(f"/api/admin/users/{alice_id}/approve").status_code == 200
         assert admin.get("/api/auth/me").json()["pending_users_count"] == 1
-        assert user_a.post("/api/auth/login", json={"username": "alice", "password": "AlicePassword123!"}).status_code == 200
+        _r_ua = user_a.post("/api/auth/login", json={"username": "alice", "password": "AlicePassword123!"})
+        assert _r_ua.status_code == 200
+        user_a.headers["X-CSRF-Token"] = _r_ua.json()["user"]["csrf_token"]
         me_a = user_a.get("/api/auth/me").json()
         assert me_a["max_user_resolution"] == "media"
         assert me_a["pending_users_count"] == 0
@@ -120,10 +124,10 @@ def test_m10_1_auth_me_fields_and_can_write_across_all_resources(tmp_path: Path,
         assert l_pub["can_write"] is True and l_a["can_write"] is True
 
         jp1 = admin.post("/api/coverages/jobs", json={"name": "CPub1", "site_id": s_pub["id"], "max_range_km": 2.0, "resolution": "rapida", "is_public": True}).json()["job_id"]
-        jp2 = admin.post("/api/coverages/jobs", json={"name": "CPub2", "site_id": s_pub["id"], "max_range_km": 2.0, "resolution": "rapida", "is_public": True}).json()["job_id"]
-        ja = user_a.post("/api/coverages/jobs", json={"name": "CAlice", "site_id": s_a["id"], "max_range_km": 2.0, "resolution": "rapida"}).json()["job_id"]
         c_pub1 = _wait_job(admin, jp1)["coverage_id"]
+        jp2 = admin.post("/api/coverages/jobs", json={"name": "CPub2", "site_id": s_pub["id"], "max_range_km": 2.0, "resolution": "rapida", "is_public": True}).json()["job_id"]
         c_pub2 = _wait_job(admin, jp2)["coverage_id"]
+        ja = user_a.post("/api/coverages/jobs", json={"name": "CAlice", "site_id": s_a["id"], "max_range_km": 2.0, "resolution": "rapida"}).json()["job_id"]
         c_a = _wait_job(user_a, ja)["coverage_id"]
 
         comb_pub = admin.post("/api/coverages/combine", json={"name": "CombPub", "coverage_ids": [c_pub1, c_pub2], "mode": "best_signal", "is_public": True}).json()
@@ -156,7 +160,9 @@ def test_m10_1_b3_meshmonitor_publish_public_sites_preserves_manual_private(tmp_
     _make_dem(dem_dir)
     app = create_app(db_path=tmp_path / "mm_b3.db", cache_dir=dem_dir, auth_mode="multiuser", offline=True)
     with TestClient(app) as admin:
-        assert admin.post("/api/auth/bootstrap", json={"username": "admin", "password": "AdminPassword123!"}).status_code == 201
+        _r_b2 = admin.post("/api/auth/bootstrap", json={"username": "admin", "password": "AdminPassword123!"})
+        assert _r_b2.status_code == 201
+        admin.headers["X-CSRF-Token"] = _r_b2.json()["user"]["csrf_token"]
         admin_id = admin.get("/api/auth/me").json()["user"]["id"]
 
         # Habilita publish_public_sites=True via API

@@ -463,6 +463,10 @@ class CoverageJob:
         }
 
 
+class JobConcurrencyLimitError(RuntimeError):
+    """Limite de concorrência de jobs ativos atingido (HTTP 429)."""
+
+
 class JobManager:
     """Gerencia fila de jobs de cobertura (max 1 job pesado ativo, spawn-safe)."""
 
@@ -496,10 +500,34 @@ class JobManager:
             self._executor = ProcessPoolExecutor(max_workers=self.max_workers, mp_context=ctx)
         return self._executor
 
-    def submit(self, request: dict[str, Any], *, owner_id: int | None = None) -> CoverageJob:
+    def submit(
+        self,
+        request: dict[str, Any],
+        *,
+        owner_id: int | None = None,
+        is_admin: bool = True,
+        max_active_per_user: int | None = None,
+        max_global_active: int | None = None,
+    ) -> CoverageJob:
         job_id = uuid.uuid4().hex[:12]
         job = CoverageJob(job_id=job_id, request=dict(request), owner_id=owner_id)
+        active_states = ("queued", "running")
         with self._lock:
+            if max_global_active is not None:
+                global_active = sum(1 for j in self._jobs.values() if j.status in active_states)
+                if global_active >= max_global_active:
+                    raise JobConcurrencyLimitError(
+                        f"Limite global de jobs de cobertura ativos atingido ({max_global_active}). Aguarde um job finalizar e tente novamente."
+                    )
+            if not is_admin and max_active_per_user is not None and owner_id is not None:
+                user_active = sum(
+                    1 for j in self._jobs.values()
+                    if j.status in active_states and j.owner_id == owner_id
+                )
+                if user_active >= max_active_per_user:
+                    raise JobConcurrencyLimitError(
+                        f"Você já possui {user_active} cálculo(s) de cobertura ativo(s) (máximo: {max_active_per_user}). Aguarde concluir ou cancele o atual."
+                    )
             self._jobs[job_id] = job
         self._queue.put(job_id)
         return job

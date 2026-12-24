@@ -170,8 +170,9 @@ export function App() {
     }
   }, []);
 
-  // B1: limpeza integral de estado em memória no logout, troca de conta ou 401
+  // B1 + NB3: limpeza integral de estado em memória (incl. authMe) no logout, troca de conta ou 401
   const resetStateAndReload = useCallback(async () => {
+    setAuthMe(null);
     setSites([]);
     setPresets([]);
     setSavedLinks([]);

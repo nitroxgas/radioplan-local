@@ -12,7 +12,7 @@ from typing import Any, Literal
 import numpy as np
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response as FastApiResponse, UploadFile
-from fastapi.responses import FileResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .auth import (
@@ -48,10 +48,29 @@ from .antennas import MAX_ANT_BYTES, builtin_antennas_payload, parse_ant_bytes, 
 from .coords import azimuth_tn, parse_coordinate
 from .coverage import (
     RESOLUTION_PRESETS,
+    JobConcurrencyLimitError,
     JobManager,
     field_strength_dbuvm,
     render_overlay_from_grid,
     sample_coverage,
+)
+from .security import (
+    CSRF_EXEMPT_AUTH_PATHS,
+    MUTATION_METHODS,
+    BoundedRateLimiter,
+    UsernameLockoutTracker,
+    build_security_headers,
+    check_origin_or_referer,
+    extract_client_ip,
+    is_https_request,
+    parse_allowed_origins,
+    parse_trusted_proxies,
+    resolve_auth_rate_limit,
+    resolve_heavy_rate_limit,
+    resolve_job_limits,
+    resolve_rate_limit_enabled,
+    resolve_user_quotas,
+    verify_csrf_token,
 )
 from .coverage_combine import (
     MAX_COMBINED_SOURCES,
@@ -587,8 +606,97 @@ def create_app(
             raise HTTPException(status_code=503, detail="JobManager indisponível")
         return jobs
 
+    trusted_proxies = parse_trusted_proxies()
+    allowed_origins = parse_allowed_origins()
+    rate_limit_enabled = resolve_rate_limit_enabled(eff_auth_mode)
+    auth_rl_max, auth_rl_win = resolve_auth_rate_limit()
+    heavy_rl_max, heavy_rl_win = resolve_heavy_rate_limit()
+    job_max_per_user, job_max_global = resolve_job_limits()
+    user_quotas = resolve_user_quotas()
+    rate_limiter = BoundedRateLimiter(max_keys=10_000)
+    lockout_tracker = UsernameLockoutTracker(max_keys=10_000)
+
     def _client_ip(request: Request) -> str:
-        return (request.client.host if request.client else "") or ""
+        remote = (request.client.host if request.client else "") or ""
+        return extract_client_ip(remote, request.headers.get("x-forwarded-for"), trusted_proxies)
+
+    def _enforce_auth_rate_limit(request: Request, bucket: str) -> None:
+        if not rate_limit_enabled:
+            return
+        ip = _client_ip(request) or "unknown"
+        ok, retry_after = rate_limiter.check(f"auth:{bucket}:{ip}", auth_rl_max, float(auth_rl_win))
+        if not ok:
+            raise HTTPException(
+                status_code=429,
+                detail="Muitas tentativas de autenticação. Aguarde alguns minutos e tente novamente.",
+                headers={"Retry-After": str(retry_after)},
+            )
+
+    def _enforce_heavy_rate_limit(request: Request, user: dict[str, Any] | None, bucket: str) -> None:
+        if not rate_limit_enabled:
+            return
+        actor = f"u:{int(user['id'])}" if user is not None else f"ip:{_client_ip(request) or 'unknown'}"
+        ok, retry_after = rate_limiter.check(f"heavy:{bucket}:{actor}", heavy_rl_max, float(heavy_rl_win))
+        if not ok:
+            raise HTTPException(
+                status_code=429,
+                detail="Limite temporário de operações pesadas atingido. Aguarde e tente novamente.",
+                headers={"Retry-After": str(retry_after)},
+            )
+
+    def _enforce_user_quota(user: dict[str, Any], resource: str, add_count: int = 1) -> None:
+        if eff_auth_mode != "multiuser" or is_admin(user) or add_count <= 0:
+            return
+        limit = user_quotas[resource]
+        current = db.count_user_resources(int(user["id"]), resource)
+        if current + add_count > limit:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Cota de {resource} excedida ({current}/{limit}; tentando adicionar {add_count}). Exclua itens antigos ou contate o administrador.",
+            )
+
+    @app.middleware("http")
+    async def security_middleware(request: Request, call_next):
+        remote = (request.client.host if request.client else "") or ""
+        https_flag = is_https_request(
+            request.url.scheme,
+            remote,
+            request.headers.get("x-forwarded-proto"),
+            trusted_proxies,
+            cookie_secure=resolve_cookie_secure(),
+        )
+        sec_headers = build_security_headers(include_hsts=https_flag)
+
+        if request.method in MUTATION_METHODS:
+            if allowed_origins and not check_origin_or_referer(
+                request.headers.get("origin"),
+                request.headers.get("referer"),
+                allowed_origins,
+            ):
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Origem da requisição não permitida"},
+                    headers=sec_headers,
+                )
+
+            if eff_auth_mode == "multiuser" and request.url.path not in CSRF_EXEMPT_AUTH_PATHS:
+                raw_tok = request.cookies.get(SESSION_COOKIE_NAME)
+                if raw_tok:
+                    pair = db.get_session_with_user(sha256_hex(raw_tok))
+                    if pair is not None:
+                        sess, _u = pair
+                        provided = request.headers.get("x-csrf-token")
+                        if not verify_csrf_token(sess.get("csrf_token"), provided):
+                            return JSONResponse(
+                                status_code=403,
+                                content={"detail": "Token CSRF ausente ou inválido"},
+                                headers=sec_headers,
+                            )
+
+        response = await call_next(request)
+        for k, v in sec_headers.items():
+            response.headers.setdefault(k, v)
+        return response
 
     def _set_session_cookie(response: FastApiResponse, raw_token: str) -> None:
         response.set_cookie(
@@ -692,6 +800,7 @@ def create_app(
                 "user_max_resolution": eff_max_res,
                 "max_user_resolution": eff_max_res,
                 "pending_users_count": 0,
+                "quotas": dict(user_quotas),
             }
         user_is_admin = is_admin(user)
         return {
@@ -702,10 +811,12 @@ def create_app(
             "user_max_resolution": eff_max_res,
             "max_user_resolution": None if (eff_auth_mode == "local" or user_is_admin) else eff_max_res,
             "pending_users_count": db.count_pending_users() if user_is_admin else 0,
+            "quotas": None if (eff_auth_mode == "local" or user_is_admin) else dict(user_quotas),
         }
 
     @app.post("/api/auth/bootstrap", status_code=201)
     def auth_bootstrap(body: AuthBootstrapIn, request: Request, response: FastApiResponse) -> dict[str, Any]:
+        _enforce_auth_rate_limit(request, "bootstrap")
         try:
             username = normalize_username(body.username)
             validate_password(body.password)
@@ -737,6 +848,7 @@ def create_app(
 
     @app.post("/api/auth/register", status_code=201)
     def auth_register(body: AuthRegisterIn, request: Request) -> dict[str, Any]:
+        _enforce_auth_rate_limit(request, "register")
         if eff_auth_mode == "multiuser" and db.count_users() == 0:
             raise HTTPException(
                 status_code=409,
@@ -763,14 +875,29 @@ def create_app(
 
     @app.post("/api/auth/login")
     def auth_login(body: AuthLoginIn, request: Request, response: FastApiResponse) -> dict[str, Any]:
+        _enforce_auth_rate_limit(request, "login")
         norm = (body.username or "").strip().lower()
+        if rate_limit_enabled and norm:
+            locked_s = lockout_tracker.check_locked(norm)
+            if locked_s > 0:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Conta temporariamente bloqueada por tentativas inválidas. Aguarde e tente novamente.",
+                    headers={"Retry-After": str(locked_s)},
+                )
         u = db.get_user_by_username(norm) if norm else None
         if u is None:
             verify_password_dummy(body.password)
+            if rate_limit_enabled and norm:
+                lockout_tracker.record_failure(norm)
             raise HTTPException(status_code=401, detail="credenciais inválidas")
         # Anti-enumeração: valida senha ANTES de checar status (M9-2)
         if not verify_password(body.password, u["password_hash"]):
+            if rate_limit_enabled and norm:
+                lockout_tracker.record_failure(norm)
             raise HTTPException(status_code=401, detail="credenciais inválidas")
+        if rate_limit_enabled and norm:
+            lockout_tracker.record_success(norm)
         status = u["status"]
         if status == "pending":
             raise HTTPException(status_code=403, detail="conta aguardando aprovação do administrador")
@@ -830,6 +957,7 @@ def create_app(
 
     @app.post("/api/auth/reset-password")
     def auth_reset_password(body: AuthResetPasswordIn, request: Request) -> dict[str, Any]:
+        _enforce_auth_rate_limit(request, "reset_password")
         try:
             validate_password(body.new_password)
         except ValueError as exc:
@@ -1014,6 +1142,7 @@ def create_app(
     @app.post("/api/sites", status_code=201)
     def create_site(body: SiteIn, user: dict[str, Any] = Depends(_require_user)) -> dict[str, Any]:
         _enforce_is_public_write(user, body.is_public)
+        _enforce_user_quota(user, "sites", 1)
         data = body.model_dump()
         data["owner_id"] = int(user["id"])
         data["is_public"] = bool(body.is_public) if is_admin(user) else False
@@ -1072,6 +1201,12 @@ def create_app(
             for st in db.list_sites()
             if can_write(user, st)
         }
+        new_unique_names: set[str] = set()
+        for row in rows:
+            key = row["name"].strip().lower()
+            if key not in owned_by_ci:
+                new_unique_names.add(key)
+        _enforce_user_quota(user, "sites", len(new_unique_names))
         imported = 0
         updated = 0
         skipped = 0
@@ -1348,7 +1483,8 @@ def create_app(
         return out, meta
 
     @app.post("/api/links/calculate")
-    def calculate_link(body: LinkCalcIn, user: dict[str, Any] = Depends(_require_user)) -> dict[str, Any]:
+    def calculate_link(body: LinkCalcIn, request: Request, user: dict[str, Any] = Depends(_require_user)) -> dict[str, Any]:
+        _enforce_heavy_rate_limit(request, user, "links_calc")
         result, meta = _run_link(body, viewer=user, enforce_fk_access=True)
         return {**meta, "result": result}
 
@@ -1367,6 +1503,7 @@ def create_app(
     @app.post("/api/links", status_code=201)
     def create_link(body: LinkSaveIn, user: dict[str, Any] = Depends(_require_user)) -> dict[str, Any]:
         _enforce_is_public_write(user, body.is_public)
+        _enforce_user_quota(user, "links", 1)
         result, meta = _run_link(body, viewer=user, enforce_fk_access=True)
         summary = {k: v for k, v in result.items() if k != "profile"}
         return _with_can_write(user, _ensure_link_verdict(db.create_link({
@@ -1392,7 +1529,8 @@ def create_app(
         })))
 
     @app.post("/api/links/export.pdf")
-    def export_link_pdf_ad_hoc(body: LinkPdfIn, user: dict[str, Any] = Depends(_require_user)) -> Response:
+    def export_link_pdf_ad_hoc(body: LinkPdfIn, request: Request, user: dict[str, Any] = Depends(_require_user)) -> Response:
+        _enforce_heavy_rate_limit(request, user, "pdf")
         try:
             map_img = decode_and_validate_map_image(body.map_image_base64)
         except ValueError as exc:
@@ -1518,24 +1656,32 @@ def create_app(
     @app.get("/api/links/{link_id}/export.pdf")
     def get_saved_link_pdf(
         link_id: int,
+        request: Request,
         user: dict[str, Any] | None = Depends(_resolve_current_user),
     ) -> Response:
+        _enforce_heavy_rate_limit(request, user, "pdf")
         return _export_saved_link_pdf(link_id, None, viewer=user)
 
     @app.post("/api/links/{link_id}/export.pdf")
     def post_saved_link_pdf(
         link_id: int,
+        request: Request,
         body: PdfMapIn | None = None,
         user: dict[str, Any] = Depends(_require_user),
     ) -> Response:
+        _enforce_heavy_rate_limit(request, user, "pdf")
         return _export_saved_link_pdf(link_id, body.map_image_base64 if body else None, viewer=user)
 
     # ------------------------------------------------------------ Coverages & Jobs
     @app.post("/api/coverages/jobs", status_code=202)
     def create_coverage_job(
         body: CoverageJobIn,
+        request: Request,
         user: dict[str, Any] = Depends(_require_user),
     ) -> dict[str, Any]:
+        _enforce_heavy_rate_limit(request, user, "coverage_job")
+        if body.replace_coverage_id is None:
+            _enforce_user_quota(user, "coverages", 1)
         if body.resolution not in RESOLUTION_PRESETS:
             raise HTTPException(status_code=422, detail="resolução inválida")
         if not resolution_allowed(body.resolution, user):
@@ -1570,7 +1716,19 @@ def create_app(
                 raise HTTPException(status_code=404, detail=f"antenna_id={body.antenna_id} não encontrado")
             req_dict["custom_h_atten"] = ant["h_atten_db"]
             req_dict["custom_v_atten"] = ant["v_atten_db"]
-        job = _get_jobs().submit(req_dict, owner_id=int(user["id"]))
+        try:
+            if eff_auth_mode == "multiuser":
+                job = _get_jobs().submit(
+                    req_dict,
+                    owner_id=int(user["id"]),
+                    is_admin=is_admin(user),
+                    max_active_per_user=job_max_per_user,
+                    max_global_active=job_max_global,
+                )
+            else:
+                job = _get_jobs().submit(req_dict, owner_id=int(user["id"]), is_admin=True)
+        except JobConcurrencyLimitError as exc:
+            raise HTTPException(status_code=429, detail=str(exc)) from exc
         return job.to_dict()
 
     @app.get("/api/coverages/jobs/{job_id}")
@@ -1628,9 +1786,12 @@ def create_app(
     @app.post("/api/coverages/combine", status_code=201)
     def combine_coverages_endpoint(
         body: CoverageCombineIn,
+        request: Request,
         user: dict[str, Any] = Depends(_require_user),
     ) -> dict[str, Any]:
+        _enforce_heavy_rate_limit(request, user, "combine")
         _enforce_is_public_write(user, body.is_public)
+        _enforce_user_quota(user, "combined", 1)
         # Validar IDs únicos (rejeitar [1, 1] ou < 2 ou > MAX_COMBINED_SOURCES)
         seen: set[int] = set()
         unique_ids: list[int] = []
@@ -1956,18 +2117,22 @@ def create_app(
     @app.get("/api/coverages/combined/{combined_id}/export.pdf")
     def get_combined_pdf(
         combined_id: int,
+        request: Request,
         mode: Literal["best_signal", "overlap"] | None = Query(default=None),
         user: dict[str, Any] | None = Depends(_resolve_current_user),
     ) -> Response:
+        _enforce_heavy_rate_limit(request, user, "pdf")
         return _export_combined_pdf(combined_id, mode, None, viewer=user)
 
     @app.post("/api/coverages/combined/{combined_id}/export.pdf")
     def post_combined_pdf(
         combined_id: int,
+        request: Request,
         body: PdfMapIn | None = None,
         mode: Literal["best_signal", "overlap"] | None = Query(default=None),
         user: dict[str, Any] = Depends(_require_user),
     ) -> Response:
+        _enforce_heavy_rate_limit(request, user, "pdf")
         eff_mode = mode or (body.mode if body else None)
         return _export_combined_pdf(combined_id, eff_mode, body.map_image_base64 if body else None, viewer=user)
 
@@ -1986,9 +2151,11 @@ def create_app(
     @app.post("/api/coverages/combined/{combined_id}/population")
     def compute_combined_population(
         combined_id: int,
+        request: Request,
         mode: Literal["best_signal", "overlap"] | None = Query(default=None),
         user: dict[str, Any] = Depends(_require_user),
     ) -> dict[str, Any]:
+        _enforce_heavy_rate_limit(request, user, "population")
         comb, grid_path = _safe_combined_grid(combined_id, viewer=user, require_write=True)
         eff_mode = mode or comb.get("mode", "best_signal")
         try:
@@ -2148,16 +2315,20 @@ def create_app(
     @app.get("/api/coverages/{coverage_id}/export.pdf")
     def get_coverage_pdf(
         coverage_id: int,
+        request: Request,
         user: dict[str, Any] | None = Depends(_resolve_current_user),
     ) -> Response:
+        _enforce_heavy_rate_limit(request, user, "pdf")
         return _export_coverage_pdf(coverage_id, None, viewer=user)
 
     @app.post("/api/coverages/{coverage_id}/export.pdf")
     def post_coverage_pdf(
         coverage_id: int,
+        request: Request,
         body: PdfMapIn | None = None,
         user: dict[str, Any] = Depends(_require_user),
     ) -> Response:
+        _enforce_heavy_rate_limit(request, user, "pdf")
         return _export_coverage_pdf(coverage_id, body.map_image_base64 if body else None, viewer=user)
 
     @app.get("/api/coverages/{coverage_id}/population")
@@ -2175,8 +2346,10 @@ def create_app(
     @app.post("/api/coverages/{coverage_id}/population")
     def compute_coverage_population(
         coverage_id: int,
+        request: Request,
         user: dict[str, Any] = Depends(_require_user),
     ) -> dict[str, Any]:
+        _enforce_heavy_rate_limit(request, user, "population")
         cov, grid_path = _safe_coverage_file(coverage_id, "grid_relpath", viewer=user, require_write=True)
         try:
             pop = compute_population_for_coverage(
@@ -2236,6 +2409,7 @@ def create_app(
         user: dict[str, Any] = Depends(_require_user),
     ) -> dict[str, Any]:
         _enforce_is_public_write(user, is_public)
+        _enforce_user_quota(user, "antennas", 1)
         raw = await file.read(MAX_ANT_BYTES + 1)
         if len(raw) > MAX_ANT_BYTES:
             raise HTTPException(status_code=422, detail="arquivo .ant excede o limite máximo de 512 KB")

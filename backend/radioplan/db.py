@@ -1804,6 +1804,24 @@ class Database:
             row = conn.execute("SELECT COUNT(*) AS n FROM users").fetchone()
         return int(row["n"]) if row else 0
 
+    def count_user_resources(self, user_id: int, resource: str) -> int:
+        table_map = {
+            "sites": "sites",
+            "links": "links",
+            "coverages": "coverages",
+            "combined": "combined_coverages",
+            "antennas": "antennas",
+        }
+        table = table_map.get(resource)
+        if not table:
+            raise ValueError(f"recurso desconhecido para cota: {resource!r}")
+        with self._connect() as conn:
+            row = conn.execute(
+                f"SELECT COUNT(*) AS c FROM {table} WHERE owner_id = ?",
+                (int(user_id),),
+            ).fetchone()
+            return int(row["c"]) if row else 0
+
     def count_pending_users(self) -> int:
         with self._connect() as conn:
             row = conn.execute("SELECT COUNT(*) AS n FROM users WHERE status = 'pending'").fetchone()

@@ -1,0 +1,76 @@
+=== HEAD ===
+df039a1
+=== PROTECTED FILES DIFF (must be empty) ===
+=== package.json DIFF (only test:units script) ===
+diff --git a/frontend/package.json b/frontend/package.json
+index 0dc9b8a..d36dfc9 100644
+--- a/frontend/package.json
++++ b/frontend/package.json
+@@ -7,7 +7,7 @@
+     "dev": "vite",
+     "build": "vite build",
+     "typecheck": "tsc --noEmit",
+-    "test:units": "node --experimental-strip-types --test src/lib/rfUnits.test.ts src/lib/antennaGeometry.test.ts src/lib/mapExportHelpers.test.ts src/lib/meshmonitorHelpers.test.ts src/lib/siteSort.test.ts"
++    "test:units": "node --experimental-strip-types --test src/lib/rfUnits.test.ts src/lib/antennaGeometry.test.ts src/lib/mapExportHelpers.test.ts src/lib/meshmonitorHelpers.test.ts src/lib/siteSort.test.ts src/lib/authHelpers.test.ts"
+   },
+   "dependencies": {
+     "lucide-react": "^0.511.0",
+=== start.bat CRLF CHECK ===
+start.bat: 65/65 CRLF
+=== systemd-analyze --user verify deploy/radioplan-local.service ===
+radioplan-local.service: Command /opt/radioplan/.venv/bin/python is not executable: No such file or directory
+=== ZERO dist/ ===
+OK: zero dist/
+=== VERIFICACAO FILES (zero png/pdf) ===
+-rw-r--r-- 1 box box 1171 Dec 24 20:38 verificacao/m11_checks.txt
+-rw-r--r-- 1 box box 2886 Dec 24 20:33 verificacao/m11_frontend_units_build.txt
+-rw-r--r-- 1 box box 9486 Dec 24 20:38 verificacao/m11_pytest_offline.txt
+-rw-r--r-- 1 box box  764 Dec 24 20:37 verificacao/m11_smoke_cdp.txt
+OK: zero binarios em verificacao/
+=== ZERO localStorage/sessionStorage em frontend/src ===
+OK: zero localStorage/sessionStorage
+=== ZERO SECRETS EM deploy/radioplan-local.env.example ===
+OK: zero segredos reais em deploy/
+=== ORPHAN PROCESSES CHECK ===
+OK: zero processos orfaos
+=== GIT STATUS ===
+ M README.md
+ M backend/radioplan/api.py
+ M backend/radioplan/coverage.py
+ M backend/radioplan/db.py
+ D backend/radioplan/static_app/assets/index-N_LJUGL_.js
+ M backend/radioplan/static_app/index.html
+ M deploy/radioplan-local.service
+ M frontend/package.json
+ M frontend/src/App.tsx
+ M frontend/src/components/LinksTab.tsx
+ M frontend/src/lib/api.ts
+ M frontend/src/types.ts
+ M tests/test_marco10_offline.py
+ M tests/test_marco9_offline.py
+?? DECISAO_MARCO11.md
+?? backend/radioplan/security.py
+?? backend/radioplan/static_app/assets/index-DLb2sdIi.js
+?? deploy/nginx-proxy-manager-ha.md
+?? deploy/radioplan-local.env.example
+?? tests/test_marco11_offline.py
+?? verificacao/m11_checks.txt
+?? verificacao/m11_frontend_units_build.txt
+?? verificacao/m11_pytest_offline.txt
+?? verificacao/m11_smoke_cdp.txt
+=== GIT DIFF STAT ===
+ README.md                                          |    4 +
+ backend/radioplan/api.py                           |  184 +++-
+ backend/radioplan/coverage.py                      |   30 +-
+ backend/radioplan/db.py                            |   18 +
+ .../radioplan/static_app/assets/index-N_LJUGL_.js  | 1086 --------------------
+ backend/radioplan/static_app/index.html            |    2 +-
+ deploy/radioplan-local.service                     |   10 +-
+ frontend/package.json                              |    2 +-
+ frontend/src/App.tsx                               |    3 +-
+ frontend/src/components/LinksTab.tsx               |   32 +-
+ frontend/src/lib/api.ts                            |   66 +-
+ frontend/src/types.ts                              |    1 +
+ tests/test_marco10_offline.py                      |   16 +-
+ tests/test_marco9_offline.py                       |   10 +-
+ 14 files changed, 329 insertions(+), 1135 deletions(-)

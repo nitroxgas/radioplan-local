@@ -1,5 +1,5 @@
 [Unit]
-Description=RadioPlan Local
+Description=RadioPlan Local (RF Planning Web App)
 After=network-online.target
 Wants=network-online.target
 
@@ -8,12 +8,12 @@ Type=simple
 User=radioplan
 Group=radioplan
 WorkingDirectory=/opt/radioplan
-EnvironmentFile=-/etc/radioplan/radioplan.env
-Environment=HOST=127.0.0.1
-Environment=PORT=8765
+EnvironmentFile=-/etc/radioplan-local.env
+Environment=RADIOPLAN_HOST=127.0.0.1
+Environment=RADIOPLAN_PORT=8765
 Environment=RADIOPLAN_DATA_DIR=/opt/radioplan/data
 UMask=0077
-ExecStart=/opt/radioplan/.venv/bin/python -m uvicorn radioplan.api:app --host ${HOST} --port ${PORT}
+ExecStart=/opt/radioplan/.venv/bin/python -m uvicorn radioplan.api:app --host ${RADIOPLAN_HOST} --port ${RADIOPLAN_PORT}
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true

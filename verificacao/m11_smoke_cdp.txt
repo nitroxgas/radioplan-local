@@ -1,0 +1,11 @@
+=== [1/2] SMOKE MODO LOCAL (HTTP) ===
+LOCAL PASS: zero UI de auth, HSTS ausente em HTTP local, csp_violations=0, console_error=0, pageerror=0, 5xx=0, 401=0
+=== [2/2] SMOKE MODO MULTIUSER (CSRF + CSP + OSM/Esri + PDF + NB2 + NB3) ===
+  (1) Bootstrap via UI: PASS
+  (2) Criar + publicar + editar sites (POST/PUT com X-CSRF-Token): PASS
+  (3) Alternar mapa OSM + Satélite Esri (0 violações CSP): PASS
+  (4) Enlace calculado + POST /api/links/export.pdf com X-CSRF-Token (HTTP 200): PASS
+  (5) Logout com X-CSRF-Token + NB3 (0 chamadas 401 transitórias): PASS
+  (6) Visitante anônimo sem bloco + Preset (NB2) e 0 chamadas 401: PASS
+MULTIUSER PASS: csp_violations=0, console_error=0, pageerror=0, 5xx=0, 401=0, storage=0/0
+=== ALL MARCO 11 SMOKE CHECKS PASSED ===

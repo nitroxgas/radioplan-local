@@ -473,21 +473,23 @@ export function LinksTab({
             </div>
           ))}
         </div>
-        <div className="mt-2 flex gap-1">
-          <input
-            value={newPresetName}
-            onChange={(e) => setNewPresetName(e.target.value)}
-            placeholder="Salvar parâmetros atuais como preset..."
-            className="flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-100"
-          />
-          <button
-            type="button"
-            onClick={() => void handleCreatePreset()}
-            className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-1 text-[11px] text-slate-100 hover:bg-slate-700"
-          >
-            <Plus className="h-3 w-3" /> Preset
-          </button>
-        </div>
+        {auth.authenticated && (
+          <div className="mt-2 flex gap-1" data-testid="save-preset-row">
+            <input
+              value={newPresetName}
+              onChange={(e) => setNewPresetName(e.target.value)}
+              placeholder="Salvar parâmetros atuais como preset..."
+              className="flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-100"
+            />
+            <button
+              type="button"
+              onClick={() => void handleCreatePreset()}
+              className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-1 text-[11px] text-slate-100 hover:bg-slate-700"
+            >
+              <Plus className="h-3 w-3" /> Preset
+            </button>
+          </div>
+        )}
         {presetMsg && <div className="mt-1 text-[10px] text-sky-300">{presetMsg}</div>}
       </div>
 

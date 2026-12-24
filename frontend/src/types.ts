@@ -449,6 +449,7 @@ export interface AuthMeResponse {
   user_max_resolution?: ResolutionKey;
   max_user_resolution: ResolutionKey | null;
   pending_users_count: number;
+  quotas?: Record<string, number> | null;
 }
 
 export interface AdminAuditEntry {

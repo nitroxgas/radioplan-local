@@ -27,18 +27,42 @@ import type {
 } from "../types";
 
 let _onUnauthorized: (() => void) | null = null;
+let _csrfToken: string | null = null;
+
 export function setOnUnauthorized(cb: (() => void) | null) {
   _onUnauthorized = cb;
 }
 
+export function clearCsrfToken() {
+  _csrfToken = null;
+}
+
+function isMutationMethod(method?: string): boolean {
+  const m = (method || "GET").toUpperCase();
+  return m === "POST" || m === "PUT" || m === "PATCH" || m === "DELETE";
+}
+
+function withCsrfInit(init?: RequestInit): RequestInit {
+  const base: RequestInit = { credentials: "same-origin", ...init };
+  if (_csrfToken && isMutationMethod(base.method)) {
+    const headers = new Headers(base.headers || undefined);
+    if (!headers.has("X-CSRF-Token")) {
+      headers.set("X-CSRF-Token", _csrfToken);
+    }
+    base.headers = headers;
+  }
+  return base;
+}
+
 function maybeNotifyUnauthorized(url: string, status: number) {
-  if (status === 401 && _onUnauthorized && !url.startsWith("/api/auth/")) {
-    _onUnauthorized();
+  if (status === 401 && !url.startsWith("/api/auth/")) {
+    _csrfToken = null;
+    if (_onUnauthorized) _onUnauthorized();
   }
 }
 
 async function reqBlob(url: string, init?: RequestInit): Promise<Blob> {
-  const res = await fetch(url, { credentials: "same-origin", ...init });
+  const res = await fetch(url, withCsrfInit(init));
   if (!res.ok) {
     maybeNotifyUnauthorized(url, res.status);
     let detail = `HTTP ${res.status}`;
@@ -54,7 +78,7 @@ async function reqBlob(url: string, init?: RequestInit): Promise<Blob> {
 }
 
 async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, { credentials: "same-origin", ...init });
+  const res = await fetch(url, withCsrfInit(init));
   if (!res.ok) {
     maybeNotifyUnauthorized(url, res.status);
     let detail = `HTTP ${res.status}`;
@@ -72,15 +96,22 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  // Auth & Admin (Marco 9 / Marco 10)
-  authMe: () => reqJson<AuthMeResponse>("/api/auth/me"),
+  // Auth & Admin (Marco 9 / Marco 10 / Marco 11 CSRF em memória)
+  authMe: async () => {
+    const me = await reqJson<AuthMeResponse>("/api/auth/me");
+    _csrfToken = me.user?.csrf_token ?? null;
+    return me;
+  },
 
-  authBootstrap: (body: { username: string; password: string; display_name?: string; email?: string }) =>
-    reqJson<{ user: AuthUser }>("/api/auth/bootstrap", {
+  authBootstrap: async (body: { username: string; password: string; display_name?: string; email?: string }) => {
+    const res = await reqJson<{ user: AuthUser }>("/api/auth/bootstrap", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
-    }),
+    });
+    _csrfToken = res.user?.csrf_token ?? null;
+    return res;
+  },
 
   authRegister: (body: { username: string; password: string; display_name?: string; email?: string }) =>
     reqJson<{ user: AuthUser; detail: string }>("/api/auth/register", {
@@ -89,14 +120,23 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  authLogin: (body: { username: string; password: string }) =>
-    reqJson<{ user: AuthUser }>("/api/auth/login", {
+  authLogin: async (body: { username: string; password: string }) => {
+    const res = await reqJson<{ user: AuthUser }>("/api/auth/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
-    }),
+    });
+    _csrfToken = res.user?.csrf_token ?? null;
+    return res;
+  },
 
-  authLogout: () => reqJson<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
+  authLogout: async () => {
+    try {
+      return await reqJson<{ ok: boolean }>("/api/auth/logout", { method: "POST" });
+    } finally {
+      _csrfToken = null;
+    }
+  },
 
   authChangePassword: (body: { current_password: string; new_password: string }) =>
     reqJson<{ ok: boolean }>("/api/auth/change-password", {

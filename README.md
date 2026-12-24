@@ -73,3 +73,7 @@ Nunca copie apenas `radioplan.db` com o serviço rodando sem o comando de backup
 sqlite3 /opt/radioplan/data/radioplan.db ".backup '/var/backups/radioplan-$(date +%Y%m%d-%H%M).db'"
 ```
 Alternativamente, pare o serviço antes de copiar `data/radioplan.db*`. O token do MeshMonitor não entra no backup do banco; faça backup separado do `EnvironmentFile` ou de `data/secrets/meshmonitor.token` se necessário.
+
+## Deploy em produção (LXC + Nginx Proxy Manager)
+
+Para publicar o RadioPlan Local em modo `multiuser` atrás do Nginx Proxy Manager (ex.: Home Assistant) com CSRF, rate limit, cotas, HTTPS/HSTS e backup WAL-safe, siga o guia completo em [`deploy/nginx-proxy-manager-ha.md`](deploy/nginx-proxy-manager-ha.md) (unit systemd em [`deploy/radioplan-local.service`](deploy/radioplan-local.service) e exemplo de variáveis em [`deploy/radioplan-local.env.example`](deploy/radioplan-local.env.example)).
