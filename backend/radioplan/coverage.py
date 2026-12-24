@@ -77,11 +77,14 @@ def _compute_radial_batch(args: tuple) -> tuple[list[int], np.ndarray, np.ndarra
     tx_site = Site(tx_lat, tx_lon, tx_h_m)
 
     ant_type = params_dict.get("antenna_type", "Omni")
-    tx_pat = make_antenna(
-        ant_type,
-        azimuth_deg=float(params_dict.get("antenna_azimuth_deg", 0.0)),
-        tilt_deg=float(params_dict.get("antenna_tilt_deg", 0.0)),
-    )
+    ant_kwargs: dict[str, Any] = {
+        "azimuth_deg": float(params_dict.get("antenna_azimuth_deg", 0.0)),
+        "tilt_deg": float(params_dict.get("antenna_tilt_deg", 0.0)),
+    }
+    for opt_k in ("h_beamwidth_deg", "v_beamwidth_deg", "front_to_back_db"):
+        if params_dict.get(opt_k) is not None:
+            ant_kwargs[opt_k] = float(params_dict[opt_k])
+    tx_pat = make_antenna(ant_type, **ant_kwargs)
     lp = LinkParams(
         freq_mhz=float(params_dict["freq_mhz"]),
         tx_power_w=float(params_dict["tx_power_w"]),
@@ -232,6 +235,8 @@ def render_overlay_png(
     weak_color: str = "#ffff00",
     strong_color: str = "#00ff00",
     opacity: float = 0.55,
+    show_weak: bool = True,
+    show_strong: bool = True,
 ) -> Image.Image:
     """Gera PNG RGBA transparente com faixas Fraco [weak, strong) e Forte >= strong."""
     height, width = rx_grid.shape
@@ -241,12 +246,43 @@ def render_overlay_png(
     sr, sg, sb = parse_hex_color(strong_color)
 
     valid = np.isfinite(rx_grid)
-    strong_mask = valid & (rx_grid >= strong_threshold_dbm)
-    weak_mask = valid & (rx_grid >= weak_threshold_dbm) & (rx_grid < strong_threshold_dbm)
-
-    rgba[weak_mask] = (wr, wg, wb, alpha)
-    rgba[strong_mask] = (sr, sg, sb, alpha)
+    if show_weak:
+        weak_mask = valid & (rx_grid >= weak_threshold_dbm) & (rx_grid < strong_threshold_dbm)
+        rgba[weak_mask] = (wr, wg, wb, alpha)
+    if show_strong:
+        strong_mask = valid & (rx_grid >= strong_threshold_dbm)
+        rgba[strong_mask] = (sr, sg, sb, alpha)
     return Image.fromarray(rgba, mode="RGBA")
+
+
+def render_overlay_from_grid(
+    grid_path: Path,
+    show_weak: bool = True,
+    show_strong: bool = True,
+    weak_color: str = "#ffff00",
+    strong_color: str = "#00ff00",
+    opacity: float = 0.55,
+) -> bytes:
+    """Re-renderiza PNG RGBA em memória a partir de grid.npz (F2)."""
+    import io
+
+    with np.load(str(grid_path)) as data:
+        rx_grid = data["rx_dbm"].astype(np.float64)
+        weak_thr = float(data["weak_threshold_dbm"])
+        strong_thr = float(data["strong_threshold_dbm"])
+    img = render_overlay_png(
+        rx_grid,
+        weak_thr,
+        strong_thr,
+        weak_color=weak_color,
+        strong_color=strong_color,
+        opacity=opacity,
+        show_weak=show_weak,
+        show_strong=show_strong,
+    )
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
 
 
 def build_kml_bytes(

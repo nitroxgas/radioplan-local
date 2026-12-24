@@ -1,0 +1,15 @@
+HTTP_OK: {
+  assets: [ '/assets/index-pT1HMLXx.js', '/assets/index-CG5ip4RW.css' ],
+  presets: 6,
+  qra6: 'GG52SJ',
+  api404Json: true
+}
+CDP_OK: {
+  title: 'RadioPlan Local — Planejamento de Enlaces e Cobertura RF',
+  rootLen: 306,
+  tabsSeen: { Sites: true, Enlaces: true, Cobertura: true },
+  local404s: [],
+  consoleErrors: [],
+  pageErrors: []
+}
+SMOKE_DONE_OK

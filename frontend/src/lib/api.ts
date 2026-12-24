@@ -1,0 +1,151 @@
+import type {
+  CoverageJobStatus,
+  CoverageRecord,
+  CoverageSample,
+  HealthData,
+  LinkRecord,
+  LinkResultData,
+  ParsedCoords,
+  PresetRecord,
+  SiteRecord,
+} from "../types";
+
+async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, init);
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const body = await res.json();
+      if (body?.detail) {
+        detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail);
+      }
+    } catch {
+      // ignora erro de parse
+    }
+    throw new Error(detail);
+  }
+  return (await res.json()) as T;
+}
+
+export const api = {
+  health: () => reqJson<HealthData>("/api/health"),
+
+  parseCoords: (q: string) =>
+    reqJson<ParsedCoords>(`/api/coords/parse?q=${encodeURIComponent(q)}`),
+
+  demElevation: (lat: number, lon: number) =>
+    reqJson<{ elevation_m: number | null; available: boolean; cached: boolean; detail?: string }>(
+      `/api/dem/elevation?lat=${lat}&lon=${lon}`
+    ),
+
+  listSites: (q?: string, group?: string) => {
+    const p = new URLSearchParams();
+    if (q) p.set("q", q);
+    if (group) p.set("group", group);
+    const qs = p.toString();
+    return reqJson<SiteRecord[]>(`/api/sites${qs ? "?" + qs : ""}`);
+  },
+
+  createSite: (body: Record<string, unknown>) =>
+    reqJson<SiteRecord>("/api/sites", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  updateSite: (id: number, body: Record<string, unknown>) =>
+    reqJson<SiteRecord>(`/api/sites/${id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  deleteSite: (id: number) =>
+    reqJson<{ deleted: boolean }>(`/api/sites/${id}`, { method: "DELETE" }),
+
+  setHome: (id: number) =>
+    reqJson<SiteRecord>(`/api/sites/${id}/set-home`, { method: "POST" }),
+
+  importCsv: async (file: File, onDuplicate: "skip" | "update", autoElevation: boolean) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return reqJson<{
+      format: string;
+      imported: number;
+      updated: number;
+      skipped: number;
+      errors: Array<{ line: number; error: string }>;
+    }>(
+      `/api/sites/import-csv?on_duplicate=${onDuplicate}&auto_elevation=${autoElevation}`,
+      { method: "POST", body: fd }
+    );
+  },
+
+  listPresets: () => reqJson<PresetRecord[]>("/api/presets"),
+
+  createPreset: (body: Record<string, unknown>) =>
+    reqJson<PresetRecord>("/api/presets", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  deletePreset: (id: number) =>
+    reqJson<{ deleted: boolean }>(`/api/presets/${id}`, { method: "DELETE" }),
+
+  calculateLink: (body: Record<string, unknown>, signal?: AbortSignal) =>
+    reqJson<{
+      tx_lat: number;
+      tx_lon: number;
+      tx_name: string;
+      rx_lat: number;
+      rx_lon: number;
+      rx_name: string;
+      result: LinkResultData;
+    }>("/api/links/calculate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal,
+    }),
+
+  listLinks: (q?: string, freqMin?: string, freqMax?: string) => {
+    const p = new URLSearchParams();
+    if (q) p.set("q", q);
+    if (freqMin) p.set("freq_min", freqMin);
+    if (freqMax) p.set("freq_max", freqMax);
+    const qs = p.toString();
+    return reqJson<LinkRecord[]>(`/api/links${qs ? "?" + qs : ""}`);
+  },
+
+  saveLink: (body: Record<string, unknown>) =>
+    reqJson<LinkRecord>("/api/links", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  deleteLink: (id: number) =>
+    reqJson<{ deleted: boolean }>(`/api/links/${id}`, { method: "DELETE" }),
+
+  startCoverageJob: (body: Record<string, unknown>) =>
+    reqJson<CoverageJobStatus>("/api/coverages/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  getCoverageJob: (jobId: string) =>
+    reqJson<CoverageJobStatus>(`/api/coverages/jobs/${jobId}`),
+
+  cancelCoverageJob: (jobId: string) =>
+    reqJson<CoverageJobStatus>(`/api/coverages/jobs/${jobId}/cancel`, { method: "POST" }),
+
+  listCoverages: () => reqJson<CoverageRecord[]>("/api/coverages"),
+
+  deleteCoverage: (id: number) =>
+    reqJson<{ deleted: boolean }>(`/api/coverages/${id}`, { method: "DELETE" }),
+
+  sampleCoverage: (id: number, lat: number, lon: number) =>
+    reqJson<CoverageSample>(`/api/coverages/${id}/sample?lat=${lat}&lon=${lon}`),
+};

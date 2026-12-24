@@ -1,0 +1,473 @@
+import { useEffect, useState } from "react";
+import { Play, XCircle, Trash2, Download, Printer, Crosshair, ArrowRight } from "lucide-react";
+import { api } from "../lib/api";
+import { dbmToUv, dbmToWatts, formatNum, uvToDbm, wattsToDbm } from "../lib/rfUnits";
+import type {
+  CoverageJobStatus,
+  CoverageRecord,
+  CoverageSample,
+  PresetRecord,
+  SiteRecord,
+} from "../types";
+
+interface CoverageTabProps {
+  sites: SiteRecord[];
+  presets: PresetRecord[];
+  coverages: CoverageRecord[];
+  activeCoverage: CoverageRecord | null;
+  opacity: number;
+  showWeak: boolean;
+  showStrong: boolean;
+  pickMode: "none" | "create-site" | "sample-coverage";
+  lastSample: { lat: number; lon: number; sample: CoverageSample } | null;
+  onSelectCoverage: (cov: CoverageRecord | null) => void;
+  onOpacityChange: (v: number) => void;
+  onToggleWeak: (v: boolean) => void;
+  onToggleStrong: (v: boolean) => void;
+  onToggleSampleMode: () => void;
+  onRefreshCoverages: () => Promise<void>;
+  onOpenLinkToPoint: (cov: CoverageRecord, lat: number, lon: number) => void;
+  onPrintReport: (cov: CoverageRecord) => void;
+}
+
+export function CoverageTab({
+  sites,
+  presets,
+  coverages,
+  activeCoverage,
+  opacity,
+  showWeak,
+  showStrong,
+  pickMode,
+  lastSample,
+  onSelectCoverage,
+  onOpacityChange,
+  onToggleWeak,
+  onToggleStrong,
+  onToggleSampleMode,
+  onRefreshCoverages,
+  onOpenLinkToPoint,
+  onPrintReport,
+}: CoverageTabProps) {
+  const [name, setName] = useState("Cobertura Local");
+  const [siteId, setSiteId] = useState<string>("");
+  const [freqMhz, setFreqMhz] = useState("919.875");
+
+  // Fonte única em dBm (F5)
+  const [txPowerDbm, setTxPowerDbm] = useState<number>(wattsToDbm(1.0));
+  const [txPowerDbmText, setTxPowerDbmText] = useState<string>(formatNum(wattsToDbm(1.0), 2));
+  const [txPowerWText, setTxPowerWText] = useState<string>("1");
+
+  const [weakDbm, setWeakDbm] = useState<number>(-117.46);
+  const [weakDbmText, setWeakDbmText] = useState<string>("-117.46");
+  const [weakUvText, setWeakUvText] = useState<string>(formatNum(dbmToUv(-117.46), 3));
+  const [strongMarginDb, setStrongMarginDb] = useState("10");
+
+  const [txHeight, setTxHeight] = useState("12");
+  const [mobileHeight, setMobileHeight] = useState("3");
+  const [txGain, setTxGain] = useState("12");
+  const [rxGain, setRxGain] = useState("3");
+  const [antennaType, setAntennaType] = useState<"Omni" | "Ellipse" | "Cardio" | "Yagi">("Omni");
+  const [azimuth, setAzimuth] = useState("0");
+  const [beamwidth, setBeamwidth] = useState("");
+  const [frontToBack, setFrontToBack] = useState("");
+  const [weakColor, setWeakColor] = useState("#ffff00");
+  const [strongColor, setStrongColor] = useState("#00ff00");
+  const [maxRangeKm, setMaxRangeKm] = useState("15");
+  const [resolution, setResolution] = useState<"rapida" | "media" | "alta">("rapida");
+
+  const [job, setJob] = useState<CoverageJobStatus | null>(null);
+  const [formErr, setFormErr] = useState<string | null>(null);
+
+  function onEditPowerW(raw: string) {
+    setTxPowerWText(raw);
+    const v = Number(raw.replace(",", "."));
+    if (Number.isFinite(v) && v > 0) {
+      const dbm = wattsToDbm(v);
+      setTxPowerDbm(dbm);
+      setTxPowerDbmText(formatNum(dbm, 2));
+    }
+  }
+
+  function onEditPowerDbm(raw: string) {
+    setTxPowerDbmText(raw);
+    const v = Number(raw.replace(",", "."));
+    if (Number.isFinite(v)) {
+      setTxPowerDbm(v);
+      setTxPowerWText(formatNum(dbmToWatts(v), 4));
+    }
+  }
+
+  function onEditWeakDbm(raw: string) {
+    setWeakDbmText(raw);
+    const v = Number(raw.replace(",", "."));
+    if (Number.isFinite(v)) {
+      setWeakDbm(v);
+      setWeakUvText(formatNum(dbmToUv(v), 3));
+    }
+  }
+
+  function onEditWeakUv(raw: string) {
+    setWeakUvText(raw);
+    const v = Number(raw.replace(",", "."));
+    if (Number.isFinite(v) && v > 0) {
+      const dbm = uvToDbm(v);
+      setWeakDbm(dbm);
+      setWeakDbmText(formatNum(dbm, 2));
+    }
+  }
+
+  function applyPreset(p: PresetRecord) {
+    setFreqMhz(String(p.freq_mhz));
+    const dbm = wattsToDbm(p.tx_power_w);
+    setTxPowerDbm(dbm);
+    setTxPowerDbmText(formatNum(dbm, 2));
+    setTxPowerWText(formatNum(p.tx_power_w, 4));
+    setTxGain(String(p.tx_antenna_gain_dbi));
+    setRxGain(String(p.rx_antenna_gain_dbi));
+    setWeakDbm(p.rx_sensitivity_dbm);
+    setWeakDbmText(formatNum(p.rx_sensitivity_dbm, 2));
+    setWeakUvText(formatNum(dbmToUv(p.rx_sensitivity_dbm), 3));
+    setAntennaType(p.antenna_type);
+  }
+
+  async function handleStartJob() {
+    setFormErr(null);
+    const s = sites.find((x) => String(x.id) === siteId);
+    if (!s) {
+      setFormErr("Selecione um site central.");
+      return;
+    }
+    const margin = Number(strongMarginDb.replace(",", "."));
+    if (!Number.isFinite(margin) || margin <= 0) {
+      setFormErr("Margem Forte deve ser > 0 dB.");
+      return;
+    }
+    try {
+      const started = await api.startCoverageJob({
+        name: name.trim() || `Cobertura ${s.name}`,
+        site_id: s.id,
+        site_name: s.name,
+        antenna_height_m: Number(txHeight.replace(",", ".")) || 12,
+        mobile_height_m: Number(mobileHeight.replace(",", ".")) || 3,
+        freq_mhz: Number(freqMhz.replace(",", ".")) || 919.875,
+        tx_power_w: dbmToWatts(txPowerDbm),
+        tx_antenna_gain_dbi: Number(txGain.replace(",", ".")) || 12,
+        rx_antenna_gain_dbi: Number(rxGain.replace(",", ".")) || 3,
+        weak_threshold_dbm: weakDbm,
+        strong_threshold_dbm: weakDbm + margin,
+        antenna_type: antennaType,
+        antenna_azimuth_deg: Number(azimuth.replace(",", ".")) || 0,
+        h_beamwidth_deg: beamwidth ? Number(beamwidth.replace(",", ".")) : null,
+        front_to_back_db: frontToBack ? Number(frontToBack.replace(",", ".")) : null,
+        max_range_km: Number(maxRangeKm.replace(",", ".")) || 15,
+        resolution,
+        weak_color: weakColor,
+        strong_color: strongColor,
+        opacity,
+      });
+      setJob(started);
+    } catch (err) {
+      setFormErr(err instanceof Error ? err.message : "Erro ao iniciar cobertura");
+    }
+  }
+
+  // Polling do job assíncrono
+  useEffect(() => {
+    if (!job || (job.status !== "queued" && job.status !== "running")) return;
+    const id = window.setInterval(async () => {
+      try {
+        const st = await api.getCoverageJob(job.job_id);
+        setJob(st);
+        if (st.status === "completed") {
+          await onRefreshCoverages();
+          if (st.coverage_id) {
+            const list = await api.listCoverages();
+            const created = list.find((c) => c.id === st.coverage_id) ?? null;
+            if (created) onSelectCoverage(created);
+          }
+        }
+      } catch {
+        // ignora erro temporário
+      }
+    }, 350);
+    return () => window.clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [job?.job_id, job?.status]);
+
+  return (
+    <div className="flex flex-col gap-3 p-3 text-xs">
+      {/* Formulário */}
+      <div className="grid grid-cols-2 gap-2 rounded-lg border border-slate-800 bg-slate-900/70 p-2.5">
+        <div className="col-span-2 flex flex-wrap gap-1">
+          {presets.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => applyPreset(p)}
+              className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-200 hover:text-sky-300"
+            >
+              {p.name}
+            </button>
+          ))}
+        </div>
+        <div className="col-span-2">
+          <label className="text-[10px] text-slate-400">Nome da cobertura</label>
+          <input value={name} onChange={(e) => setName(e.target.value)} className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-100" />
+        </div>
+        <div className="col-span-2">
+          <label className="text-[10px] text-slate-400">Site Central</label>
+          <select value={siteId} onChange={(e) => setSiteId(e.target.value)} className="w-full rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100">
+            <option value="">Selecione o site...</option>
+            {sites.map((s) => (
+              <option key={s.id} value={s.id}>{s.name}</option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className="text-[10px] text-slate-400">Frequência (MHz)</label>
+          <input value={freqMhz} onChange={(e) => setFreqMhz(e.target.value)} className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-100" />
+        </div>
+        <div>
+          <label className="text-[10px] text-slate-400">Alcance (km)</label>
+          <input value={maxRangeKm} onChange={(e) => setMaxRangeKm(e.target.value)} className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-100" />
+        </div>
+        <div>
+          <label className="text-[10px] text-slate-400">Potência (W)</label>
+          <input value={txPowerWText} onChange={(e) => onEditPowerW(e.target.value)} className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-100" />
+        </div>
+        <div>
+          <label className="text-[10px] text-slate-400">Potência (dBm)</label>
+          <input value={txPowerDbmText} onChange={(e) => onEditPowerDbm(e.target.value)} className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-100" />
+        </div>
+        <div>
+          <label className="text-[10px] text-slate-400">Altura TX / Móvel (m)</label>
+          <div className="flex gap-1">
+            <input value={txHeight} onChange={(e) => setTxHeight(e.target.value)} className="w-1/2 rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100" />
+            <input value={mobileHeight} onChange={(e) => setMobileHeight(e.target.value)} className="w-1/2 rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100" />
+          </div>
+        </div>
+        <div>
+          <label className="text-[10px] text-slate-400">Ganho TX / Móvel (dBi)</label>
+          <div className="flex gap-1">
+            <input value={txGain} onChange={(e) => setTxGain(e.target.value)} className="w-1/2 rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100" />
+            <input value={rxGain} onChange={(e) => setRxGain(e.target.value)} className="w-1/2 rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100" />
+          </div>
+        </div>
+        <div>
+          <label className="text-[10px] text-slate-400">Antena</label>
+          <select value={antennaType} onChange={(e) => setAntennaType(e.target.value as "Omni" | "Ellipse" | "Cardio" | "Yagi")} className="w-full rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100">
+            <option value="Omni">Omni</option>
+            <option value="Ellipse">Ellipse</option>
+            <option value="Cardio">Cardio</option>
+            <option value="Yagi">Yagi</option>
+          </select>
+        </div>
+        <div>
+          <label className="text-[10px] text-slate-400">Azimute / BW / F-B</label>
+          <div className="flex gap-1">
+            <input value={azimuth} onChange={(e) => setAzimuth(e.target.value)} placeholder="Az°" className="w-1/3 rounded border border-slate-700 bg-slate-950 px-1 py-1 text-slate-100" />
+            <input value={beamwidth} onChange={(e) => setBeamwidth(e.target.value)} placeholder="BW°" className="w-1/3 rounded border border-slate-700 bg-slate-950 px-1 py-1 text-slate-100" />
+            <input value={frontToBack} onChange={(e) => setFrontToBack(e.target.value)} placeholder="F/B" className="w-1/3 rounded border border-slate-700 bg-slate-950 px-1 py-1 text-slate-100" />
+          </div>
+        </div>
+        <div>
+          <label className="text-[10px] text-slate-400">Sensibilidade (dBm)</label>
+          <input value={weakDbmText} onChange={(e) => onEditWeakDbm(e.target.value)} className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-100" />
+        </div>
+        <div>
+          <label className="text-[10px] text-slate-400">Sensibilidade (µV)</label>
+          <input value={weakUvText} onChange={(e) => onEditWeakUv(e.target.value)} className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-100" />
+        </div>
+        <div>
+          <label className="text-[10px] text-slate-400">Margem Forte (+dB)</label>
+          <input value={strongMarginDb} onChange={(e) => setStrongMarginDb(e.target.value)} className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-100" />
+        </div>
+        <div>
+          <label className="text-[10px] text-slate-400">Resolução</label>
+          <select value={resolution} onChange={(e) => setResolution(e.target.value as "rapida" | "media" | "alta")} className="w-full rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100">
+            <option value="rapida">Rápida (180×60)</option>
+            <option value="media">Média (360×120)</option>
+            <option value="alta">Alta (360×180)</option>
+          </select>
+        </div>
+        <div className="col-span-2 flex items-center gap-3">
+          <label className="flex items-center gap-1 text-[11px] text-slate-300">
+            Fraco <input type="color" value={weakColor} onChange={(e) => setWeakColor(e.target.value)} className="h-5 w-7 bg-transparent" />
+          </label>
+          <label className="flex items-center gap-1 text-[11px] text-slate-300">
+            Forte <input type="color" value={strongColor} onChange={(e) => setStrongColor(e.target.value)} className="h-5 w-7 bg-transparent" />
+          </label>
+        </div>
+        <button
+          type="button"
+          onClick={() => void handleStartJob()}
+          disabled={job?.status === "running" || job?.status === "queued"}
+          className="col-span-2 flex items-center justify-center gap-1.5 rounded bg-sky-600 py-1.5 font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+        >
+          <Play className="h-3.5 w-3.5" /> Calcular Cobertura
+        </button>
+        {formErr && <div className="col-span-2 text-[11px] text-red-400">{formErr}</div>}
+      </div>
+
+      {/* Progresso do Job */}
+      {job && (
+        <div className="rounded-lg border border-slate-800 bg-slate-900/80 p-2.5">
+          <div className="mb-1 flex items-center justify-between text-[11px]">
+            <span>Status: <b>{job.status}</b> ({job.progress}%)</span>
+            {(job.status === "queued" || job.status === "running") && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const st = await api.cancelCoverageJob(job.job_id);
+                  setJob(st);
+                }}
+                className="inline-flex items-center gap-1 text-red-400 hover:text-red-300"
+              >
+                <XCircle className="h-3.5 w-3.5" /> Cancelar
+              </button>
+            )}
+          </div>
+          <div className="h-2 w-full overflow-hidden rounded bg-slate-800">
+            <div className="h-full bg-sky-500 transition-all" style={{ width: `${job.progress}%` }} />
+          </div>
+          <div className="mt-1 text-[10px] text-slate-400">{job.message}</div>
+        </div>
+      )}
+
+      {/* Controles da Cobertura Ativa */}
+      {activeCoverage && (
+        <div className="rounded-lg border border-sky-800/70 bg-slate-900/90 p-2.5">
+          <div className="mb-1 font-semibold text-sky-300">{activeCoverage.name}</div>
+          <div className="mb-2 grid grid-cols-3 gap-1 text-[10px] text-slate-300">
+            <div>Fraco: <b>{activeCoverage.weak_area_km2.toFixed(1)} km²</b></div>
+            <div>Forte: <b>{activeCoverage.strong_area_km2.toFixed(1)} km²</b></div>
+            <div>Total: <b>{activeCoverage.total_area_km2.toFixed(1)} km²</b></div>
+          </div>
+          <div className="mb-2 flex items-center gap-2 text-[11px]">
+            <span>Opacidade</span>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={opacity}
+              onChange={(e) => onOpacityChange(Number(e.target.value))}
+              className="flex-1"
+            />
+            <span>{Math.round(opacity * 100)}%</span>
+          </div>
+          <div className="mb-2 flex items-center gap-3 text-[11px]">
+            <label className="flex items-center gap-1">
+              <input type="checkbox" checked={showWeak} onChange={(e) => onToggleWeak(e.target.checked)} />
+              Fraco ({activeCoverage.weak_threshold_dbm.toFixed(1)} dBm)
+            </label>
+            <label className="flex items-center gap-1">
+              <input type="checkbox" checked={showStrong} onChange={(e) => onToggleStrong(e.target.checked)} />
+              Forte ({activeCoverage.strong_threshold_dbm.toFixed(1)} dBm)
+            </label>
+          </div>
+          <div className="mb-2 flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={onToggleSampleMode}
+              className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium ${
+                pickMode === "sample-coverage"
+                  ? "bg-amber-500 text-slate-950"
+                  : "bg-slate-800 text-slate-100 hover:bg-slate-700"
+              }`}
+            >
+              <Crosshair className="h-3 w-3" /> Inspecionar ponto
+            </button>
+            <a
+              href={`/api/coverages/${activeCoverage.id}/overlay.png?show_weak=${showWeak}&show_strong=${showStrong}`}
+              download={`cobertura_${activeCoverage.id}.png`}
+              className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-1 text-[11px] text-slate-100 hover:bg-slate-700"
+            >
+              <Download className="h-3 w-3" /> PNG
+            </a>
+            <a
+              href={`/api/coverages/${activeCoverage.id}/export.kmz`}
+              className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-1 text-[11px] text-slate-100 hover:bg-slate-700"
+            >
+              <Download className="h-3 w-3" /> KMZ
+            </a>
+            <button
+              type="button"
+              onClick={() => onPrintReport(activeCoverage)}
+              className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-1 text-[11px] text-slate-100 hover:bg-slate-700"
+            >
+              <Printer className="h-3 w-3" /> Imprimir
+            </button>
+          </div>
+          <div className="text-[10px] text-slate-500">
+            Nota: o preview MapLibre interpola em Web Mercator (pequeno desvio &gt; 50 km); PNG e KMZ usam EPSG:4326 exato.
+          </div>
+
+          {lastSample && (
+            <div className="mt-2 rounded bg-slate-950 p-2 text-[11px]">
+              {lastSample.sample.out_of_bounds ? (
+                <div className="text-slate-400">Ponto fora da área da cobertura.</div>
+              ) : (
+                <>
+                  <div className="font-medium text-sky-300">
+                    Sinal em {lastSample.lat.toFixed(5)}, {lastSample.lon.toFixed(5)}
+                  </div>
+                  <div className="mt-0.5 text-slate-200">
+                    <b>{lastSample.sample.received_dbm?.toFixed(2)} dBm</b> •{" "}
+                    {lastSample.sample.received_uv?.toFixed(3)} µV •{" "}
+                    {lastSample.sample.field_strength_dbuvm?.toFixed(1)} dBµV/m ({lastSample.sample.band})
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onOpenLinkToPoint(activeCoverage, lastSample.lat, lastSample.lon)}
+                    className="mt-1.5 inline-flex items-center gap-1 rounded bg-sky-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-sky-500"
+                  >
+                    Abrir enlace ponto-a-ponto até aqui <ArrowRight className="h-3 w-3" />
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Lista de Coberturas Salvas */}
+      <div className="rounded-lg border border-slate-800 bg-slate-900/60 p-2.5">
+        <div className="mb-1.5 font-semibold text-slate-300">Coberturas Salvas ({coverages.length})</div>
+        <div className="flex flex-col gap-1">
+          {coverages.map((c) => (
+            <div
+              key={c.id}
+              onClick={() => onSelectCoverage(c)}
+              className={`flex cursor-pointer items-center justify-between rounded border px-2 py-1.5 ${
+                activeCoverage?.id === c.id
+                  ? "border-sky-500 bg-sky-950/40"
+                  : "border-slate-800 bg-slate-950/70 hover:border-slate-700"
+              }`}
+            >
+              <div className="truncate">
+                <div className="truncate font-medium text-slate-100">{c.name}</div>
+                <div className="text-[10px] text-slate-400">
+                  {c.freq_mhz} MHz • {c.max_range_km} km • {c.total_area_km2.toFixed(1)} km²
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={async (e) => {
+                  e.stopPropagation();
+                  await api.deleteCoverage(c.id);
+                  if (activeCoverage?.id === c.id) onSelectCoverage(null);
+                  await onRefreshCoverages();
+                }}
+                className="rounded p-1 text-slate-400 hover:text-red-400"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field, model_validator
 
 from .coords import parse_coordinate
@@ -15,6 +15,7 @@ from .coverage import (
     RESOLUTION_PRESETS,
     JobManager,
     field_strength_dbuvm,
+    render_overlay_from_grid,
     sample_coverage,
 )
 from .csv_io import CsvFormat, decode_csv_bytes, export_sites_csv, parse_sites_csv
@@ -133,6 +134,9 @@ class CoverageJobIn(BaseModel):
     antenna_type: Literal["Omni", "Ellipse", "Cardio", "Yagi"] = "Omni"
     antenna_azimuth_deg: float = 0.0
     antenna_tilt_deg: float = 0.0
+    h_beamwidth_deg: float | None = Field(default=None, gt=0, le=360)
+    v_beamwidth_deg: float | None = Field(default=None, gt=0, le=360)
+    front_to_back_db: float | None = Field(default=None, ge=0, le=60)
     max_range_km: float = Field(default=25.0, gt=0, le=300.0)
     resolution: Literal["rapida", "media", "alta"] = "rapida"
     profile_step_m: float = Field(default=60.0, gt=0)
@@ -148,12 +152,20 @@ class CoverageJobIn(BaseModel):
 
 
 # ------------------------------------------------------------ Helpers
-def _serialize_link_result(res) -> dict[str, Any]:
+def _serialize_link_result(
+    res,
+    tx_lat: float | None = None,
+    tx_lon: float | None = None,
+    rx_lat: float | None = None,
+    rx_lon: float | None = None,
+) -> dict[str, Any]:
     e_dbuvm = field_strength_dbuvm(res.eirp_dbm, res.total_path_loss_db, res.freq_mhz)
     profile_points = []
     if res.fresnel is not None:
-        for p in res.fresnel.points:
-            profile_points.append({
+        n_pts = max(1, len(res.fresnel.points) - 1)
+        for idx, p in enumerate(res.fresnel.points):
+            frac = idx / n_pts
+            pt_dict: dict[str, Any] = {
                 "distance_m": round(p.distance_m, 2),
                 "terrain_m": round(p.terrain_m, 2),
                 "bulge_m": round(p.bulge_m, 3),
@@ -161,7 +173,11 @@ def _serialize_link_result(res) -> dict[str, Any]:
                 "fresnel_radius_m": round(p.fresnel_radius_m, 2),
                 "clearance_m": round(p.clearance_m, 2),
                 "clearance_pct": None if not (p.clearance_pct == p.clearance_pct and abs(p.clearance_pct) < 1e9) else round(p.clearance_pct, 2),
-            })
+            }
+            if tx_lat is not None and tx_lon is not None and rx_lat is not None and rx_lon is not None:
+                pt_dict["lat"] = round(tx_lat + (rx_lat - tx_lat) * frac, 7)
+                pt_dict["lon"] = round(tx_lon + (rx_lon - tx_lon) * frac, 7)
+            profile_points.append(pt_dict)
     return {
         "distance_km": round(res.distance_km, 4),
         "precision_m": round(res.precision_m, 2),
@@ -207,6 +223,7 @@ def create_app(
     offline: bool = False,
     max_workers: int | None = None,
     batch_delay_s: float = 0.0,
+    static_dir: Path | str | None = None,
 ) -> FastAPI:
     db = Database(db_path=db_path, coverages_dir=coverages_dir)
     dem = DemClient(cache_dir=cache_dir, offline=offline)
@@ -266,6 +283,17 @@ def create_app(
             return parse_coordinate(q)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/dem/elevation")
+    def dem_elevation(
+        lat: float = Query(..., ge=-90.0, le=90.0),
+        lon: float = Query(..., ge=-180.0, le=180.0),
+    ) -> dict[str, Any]:
+        try:
+            elev = dem.elevation(lat, lon)
+            return {"elevation_m": round(float(elev), 2), "available": True, "cached": True}
+        except DemError as exc:
+            return {"elevation_m": None, "available": False, "cached": False, "detail": str(exc)}
 
     # ------------------------------------------------------------ Sites
     @app.get("/api/sites")
@@ -461,7 +489,7 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except DemError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
-        return _serialize_link_result(res), meta
+        return _serialize_link_result(res, meta['tx_lat'], meta['tx_lon'], meta['rx_lat'], meta['rx_lon']), meta
 
     @app.post("/api/links/calculate")
     def calculate_link(body: LinkCalcIn) -> dict[str, Any]:
@@ -603,9 +631,28 @@ def create_app(
         return p
 
     @app.get("/api/coverages/{coverage_id}/overlay.png")
-    def get_coverage_overlay(coverage_id: int) -> FileResponse:
-        p = _safe_coverage_file(coverage_id, "overlay_relpath")
-        return FileResponse(str(p), media_type="image/png")
+    def get_coverage_overlay(
+        coverage_id: int,
+        show_weak: bool = Query(default=True),
+        show_strong: bool = Query(default=True),
+    ) -> Response:
+        if show_weak and show_strong:
+            p = _safe_coverage_file(coverage_id, "overlay_relpath")
+            return FileResponse(str(p), media_type="image/png")
+        cov = db.get_coverage(coverage_id)
+        if not cov:
+            raise HTTPException(status_code=404, detail="cobertura não encontrada")
+        grid_p = _safe_coverage_file(coverage_id, "grid_relpath")
+        params = cov.get("params") or {}
+        png_bytes = render_overlay_from_grid(
+            grid_p,
+            show_weak=show_weak,
+            show_strong=show_strong,
+            weak_color=str(params.get("weak_color", "#ffff00")),
+            strong_color=str(params.get("strong_color", "#00ff00")),
+            opacity=float(params.get("opacity", 0.55)),
+        )
+        return Response(content=png_bytes, media_type="image/png")
 
     @app.get("/api/coverages/{coverage_id}/export.kmz")
     def get_coverage_kmz(coverage_id: int) -> FileResponse:
@@ -624,6 +671,42 @@ def create_app(
     ) -> dict[str, Any]:
         p = _safe_coverage_file(coverage_id, "grid_relpath")
         return sample_coverage(p, lat, lon)
+
+    # ------------------------------------------------------------ SPA static_app (F1)
+    resolved_static = (
+        Path(static_dir).resolve()
+        if static_dir is not None
+        else (Path(__file__).resolve().parent / "static_app").resolve()
+    )
+
+    def _serve_spa(full_path: str) -> Response:
+        clean = full_path.lstrip("/")
+        if clean == "api" or clean.startswith("api/"):
+            raise HTTPException(status_code=404, detail="rota da API não encontrada")
+        if ".." in Path(clean).parts:
+            raise HTTPException(status_code=400, detail="caminho inválido")
+        if not resolved_static.exists():
+            raise HTTPException(status_code=404, detail="frontend não compilado (static_app ausente)")
+        if clean:
+            candidate = (resolved_static / clean).resolve()
+            if not candidate.is_relative_to(resolved_static):
+                raise HTTPException(status_code=400, detail="caminho fora de static_app")
+            if candidate.is_file():
+                return FileResponse(str(candidate))
+            if "." in Path(clean).name:
+                raise HTTPException(status_code=404, detail="arquivo estático não encontrado")
+        index_html = resolved_static / "index.html"
+        if not index_html.is_file():
+            raise HTTPException(status_code=404, detail="index.html não encontrado")
+        return FileResponse(str(index_html), media_type="text/html; charset=utf-8")
+
+    @app.get("/", include_in_schema=False)
+    def spa_root() -> Response:
+        return _serve_spa("")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def spa_fallback(full_path: str) -> Response:
+        return _serve_spa(full_path)
 
     return app
 

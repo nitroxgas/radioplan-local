@@ -1,0 +1,15 @@
+
+> radioplan-frontend@0.3.0 test:units
+> node --experimental-strip-types --test src/lib/rfUnits.test.ts
+
+✔ conversões 50 ohm coerentes com M1 (0.763ms)
+✔ round-trip W <-> dBm e dBm <-> uV sem drift (0.180473ms)
+✔ entradas inválidas rejeitadas (0.235388ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 100.531665

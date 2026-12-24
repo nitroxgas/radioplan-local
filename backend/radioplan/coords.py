@@ -494,7 +494,7 @@ def parse_coordinate(q: str) -> dict:
             parts = [p.strip() for p in raw.split(";", 1)]
         else:
             # separa após hemisfério ou aspas de segundos
-            m2 = _re.match(r"""^(.+?(?:["”″]|[NSns]))\s+(.+)$""", raw)
+            m2 = _re.match(r"""^(.+?(?:["”″]\s*[NSns]?|[NSns]))\s+(.+)$""", raw)
             if not m2:
                 raise ValueError(f"formato DMS não reconhecido: {raw}")
             parts = [m2.group(1).strip(), m2.group(2).strip()]

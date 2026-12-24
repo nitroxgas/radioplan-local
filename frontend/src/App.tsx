@@ -1,0 +1,442 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Radio,
+  MapPin,
+  Layers,
+  Home,
+  PanelLeftClose,
+  PanelLeftOpen,
+  HardDrive,
+  Search,
+} from "lucide-react";
+import { api } from "./lib/api";
+import type {
+  ActiveTab,
+  BaseMapId,
+  CoverageRecord,
+  CoverageSample,
+  HealthData,
+  LinkRecord,
+  ParsedCoords,
+  PresetRecord,
+  ProfilePoint,
+  SiteRecord,
+} from "./types";
+import { MapView, type MapViewHandle } from "./components/MapView";
+import { SitesTab } from "./components/SitesTab";
+import { LinksTab, type ExternalLinkSeed } from "./components/LinksTab";
+import { CoverageTab } from "./components/CoverageTab";
+
+export function App() {
+  const mapRef = useRef<MapViewHandle | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [activeTab, setActiveTab] = useState<ActiveTab>("sites");
+  const [baseMap, setBaseMap] = useState<BaseMapId>("osm");
+
+  const [health, setHealth] = useState<HealthData | null>(null);
+  const [sites, setSites] = useState<SiteRecord[]>([]);
+  const [presets, setPresets] = useState<PresetRecord[]>([]);
+  const [savedLinks, setSavedLinks] = useState<LinkRecord[]>([]);
+  const [coverages, setCoverages] = useState<CoverageRecord[]>([]);
+
+  const [globalQuery, setGlobalQuery] = useState("");
+  const [selectedSiteId, setSelectedSiteId] = useState<number | null>(null);
+  const [pickMode, setPickMode] = useState<"none" | "create-site" | "sample-coverage">("none");
+  const [pickedCoords, setPickedCoords] = useState<{ lat: number; lon: number } | null>(null);
+  const [cursorCoords, setCursorCoords] = useState<{ lat: number; lon: number } | null>(null);
+
+  const [activeLinkLine, setActiveLinkLine] = useState<{
+    txLat: number;
+    txLon: number;
+    rxLat: number;
+    rxLon: number;
+    fadeMarginDb?: number;
+  } | null>(null);
+  const [hoverProfilePoint, setHoverProfilePoint] = useState<ProfilePoint | null>(null);
+  const [externalLinkSeed, setExternalLinkSeed] = useState<ExternalLinkSeed | null>(null);
+
+  const [activeCoverage, setActiveCoverage] = useState<CoverageRecord | null>(null);
+  const [covOpacity, setCovOpacity] = useState(0.55);
+  const [showWeak, setShowWeak] = useState(true);
+  const [showStrong, setShowStrong] = useState(true);
+  const [overlayVersion, setOverlayVersion] = useState(0);
+  const [lastSample, setLastSample] = useState<{
+    lat: number;
+    lon: number;
+    sample: CoverageSample;
+  } | null>(null);
+
+  // Relatório imprimível (F6)
+  const [printReport, setPrintReport] = useState<{
+    cov: CoverageRecord;
+    coords: ParsedCoords | null;
+    snapshotUrl: string | null;
+  } | null>(null);
+
+  const refreshSites = useCallback(async () => {
+    setSites(await api.listSites());
+  }, []);
+
+  const refreshPresets = useCallback(async () => {
+    setPresets(await api.listPresets());
+  }, []);
+
+  const refreshLinks = useCallback(async () => {
+    setSavedLinks(await api.listLinks());
+  }, []);
+
+  const refreshCoverages = useCallback(async () => {
+    setCoverages(await api.listCoverages());
+  }, []);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const [h, s, p, l, c] = await Promise.all([
+          api.health(),
+          api.listSites(),
+          api.listPresets(),
+          api.listLinks(),
+          api.listCoverages(),
+        ]);
+        setHealth(h);
+        setSites(s);
+        setPresets(p);
+        setSavedLinks(l);
+        setCoverages(c);
+      } catch {
+        // backend indisponível
+      }
+    })();
+  }, []);
+
+  const globalMatches = useMemo(() => {
+    const q = globalQuery.trim().toLowerCase();
+    if (!q) return [];
+    return sites.filter((s) => s.name.toLowerCase().includes(q) || s.group_name.toLowerCase().includes(q)).slice(0, 6);
+  }, [globalQuery, sites]);
+
+  const coverageOverlayUrl = useMemo(() => {
+    if (!activeCoverage) return null;
+    // Cache-busting explícito ao trocar cobertura ou toggles Fraco/Forte (F6)
+    return `/api/coverages/${activeCoverage.id}/overlay.png?show_weak=${showWeak}&show_strong=${showStrong}&v=${overlayVersion}`;
+  }, [activeCoverage, showWeak, showStrong, overlayVersion]);
+
+  function handleGoHome() {
+    const home = sites.find((s) => s.is_home) ?? sites[0];
+    if (home) {
+      mapRef.current?.flyTo(home.lat, home.lon, home.zoom || 13);
+      setSelectedSiteId(home.id);
+    } else {
+      mapRef.current?.flyTo(-27.5976, -48.4636, 11);
+    }
+  }
+
+  async function handleMapClick(lat: number, lon: number) {
+    if (pickMode === "create-site") {
+      setPickedCoords({ lat, lon });
+      setPickMode("none");
+      setActiveTab("sites");
+      setSidebarOpen(true);
+      return;
+    }
+    if (pickMode === "sample-coverage" && activeCoverage) {
+      try {
+        const sample = await api.sampleCoverage(activeCoverage.id, lat, lon);
+        setLastSample({ lat, lon, sample });
+      } catch {
+        // ignora
+      }
+    }
+  }
+
+  async function handleSiteDragEnd(site: SiteRecord, lat: number, lon: number) {
+    let elev = site.elevation_m;
+    try {
+      const ev = await api.demElevation(lat, lon);
+      if (ev.available && ev.elevation_m !== null) elev = ev.elevation_m;
+    } catch {
+      // mantém elevação anterior
+    }
+    await api.updateSite(site.id, { lat, lon, elevation_m: elev });
+    await refreshSites();
+  }
+
+  async function handlePrintReport(cov: CoverageRecord) {
+    const snapshotUrl = mapRef.current?.captureSnapshot() ?? null;
+    let coords: ParsedCoords | null = null;
+    try {
+      coords = await api.parseCoords(`${cov.lat}, ${cov.lon}`);
+    } catch {
+      coords = null;
+    }
+    setPrintReport({ cov, coords, snapshotUrl });
+    window.setTimeout(() => window.print(), 200);
+  }
+
+  return (
+    <div className="relative flex h-full w-full flex-col bg-slate-950 text-slate-100">
+      {/* Barra superior (no-print) */}
+      <header className="no-print z-20 flex h-12 shrink-0 items-center justify-between gap-3 border-b border-slate-800 bg-slate-950/95 px-3">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setSidebarOpen((v) => !v)}
+            className="rounded p-1.5 text-slate-300 hover:bg-slate-800"
+            title={sidebarOpen ? "Recolher painel" : "Expandir painel"}
+          >
+            {sidebarOpen ? <PanelLeftClose className="h-4 w-4" /> : <PanelLeftOpen className="h-4 w-4" />}
+          </button>
+          <Radio className="h-4 w-4 text-sky-400" />
+          <span className="text-sm font-bold tracking-tight text-white">RadioPlan Local</span>
+        </div>
+
+        {/* Busca global de sites */}
+        <div className="relative hidden max-w-xs flex-1 sm:block">
+          <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" />
+          <input
+            value={globalQuery}
+            onChange={(e) => setGlobalQuery(e.target.value)}
+            placeholder="Buscar site no mapa..."
+            className="w-full rounded-md border border-slate-800 bg-slate-900 py-1 pl-8 pr-2 text-xs text-slate-100 outline-none focus:border-sky-500"
+          />
+          {globalMatches.length > 0 && (
+            <div className="absolute left-0 right-0 top-8 z-30 rounded-md border border-slate-700 bg-slate-900 shadow-xl">
+              {globalMatches.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => {
+                    mapRef.current?.flyTo(s.lat, s.lon, 14);
+                    setSelectedSiteId(s.id);
+                    setGlobalQuery("");
+                  }}
+                  className="flex w-full items-center justify-between px-2.5 py-1.5 text-left text-xs hover:bg-slate-800"
+                >
+                  <span className="truncate font-medium text-slate-100">{s.name}</span>
+                  <span className="text-[10px] text-slate-400">{s.group_name}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Controles à direita */}
+        <div className="flex items-center gap-2 text-xs">
+          <select
+            aria-label="Mapa base"
+            value={baseMap}
+            onChange={(e) => setBaseMap(e.target.value as BaseMapId)}
+            className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100"
+          >
+            <option value="osm">OSM Estrada</option>
+            <option value="topo">OpenTopoMap</option>
+            <option value="satellite">Satélite Esri</option>
+            <option value="gray">OSM Cinza</option>
+          </select>
+          <button
+            type="button"
+            onClick={handleGoHome}
+            className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-slate-200 hover:bg-slate-800"
+          >
+            <Home className="h-3.5 w-3.5 text-amber-400" />
+            <span className="hidden md:inline">Ir para Home</span>
+          </button>
+          {health && (
+            <div
+              className="hidden items-center gap-1 rounded-full border border-slate-800 bg-slate-900 px-2.5 py-1 text-[11px] text-slate-300 lg:inline-flex"
+              title={health.dem_cache.path}
+            >
+              <HardDrive className="h-3 w-3 text-emerald-400" />
+              DEM: {health.dem_cache.tiles_tif} tiles ({health.dem_cache.size_mb} MB)
+              {health.dem_cache.offline ? " • offline" : ""}
+            </div>
+          )}
+        </div>
+      </header>
+
+      {/* Workspace principal */}
+      <div className="no-print relative flex min-h-0 flex-1">
+        {sidebarOpen && (
+          <aside className="z-10 flex w-[380px] max-w-[92vw] shrink-0 flex-col border-r border-slate-800 bg-slate-950/95">
+            <nav className="grid grid-cols-3 border-b border-slate-800 text-xs font-medium">
+              <button
+                type="button"
+                data-tab="sites"
+                onClick={() => setActiveTab("sites")}
+                className={`flex items-center justify-center gap-1.5 py-2.5 ${
+                  activeTab === "sites"
+                    ? "border-b-2 border-sky-400 text-sky-300"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <MapPin className="h-3.5 w-3.5" /> Sites
+              </button>
+              <button
+                type="button"
+                data-tab="links"
+                onClick={() => setActiveTab("links")}
+                className={`flex items-center justify-center gap-1.5 py-2.5 ${
+                  activeTab === "links"
+                    ? "border-b-2 border-sky-400 text-sky-300"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <Radio className="h-3.5 w-3.5" /> Enlaces
+              </button>
+              <button
+                type="button"
+                data-tab="coverage"
+                onClick={() => setActiveTab("coverage")}
+                className={`flex items-center justify-center gap-1.5 py-2.5 ${
+                  activeTab === "coverage"
+                    ? "border-b-2 border-sky-400 text-sky-300"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <Layers className="h-3.5 w-3.5" /> Cobertura
+              </button>
+            </nav>
+
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              {activeTab === "sites" && (
+                <SitesTab
+                  sites={sites}
+                  selectedSiteId={selectedSiteId}
+                  pickMode={pickMode}
+                  pickedCoords={pickedCoords}
+                  onSelectSite={(s) => setSelectedSiteId(s?.id ?? null)}
+                  onTogglePickCreate={() =>
+                    setPickMode((m) => (m === "create-site" ? "none" : "create-site"))
+                  }
+                  onRefreshSites={refreshSites}
+                  onFocusMap={(lat, lon, zoom) => mapRef.current?.flyTo(lat, lon, zoom)}
+                />
+              )}
+              {activeTab === "links" && (
+                <LinksTab
+                  sites={sites}
+                  presets={presets}
+                  savedLinks={savedLinks}
+                  externalSeed={externalLinkSeed}
+                  onRefreshLinks={refreshLinks}
+                  onRefreshPresets={refreshPresets}
+                  onActiveLinkChange={setActiveLinkLine}
+                  onHoverProfilePoint={setHoverProfilePoint}
+                />
+              )}
+              {activeTab === "coverage" && (
+                <CoverageTab
+                  sites={sites}
+                  presets={presets}
+                  coverages={coverages}
+                  activeCoverage={activeCoverage}
+                  opacity={covOpacity}
+                  showWeak={showWeak}
+                  showStrong={showStrong}
+                  pickMode={pickMode}
+                  lastSample={lastSample}
+                  onSelectCoverage={(cov) => {
+                    setActiveCoverage(cov);
+                    setLastSample(null);
+                    setOverlayVersion((v) => v + 1);
+                    if (cov) mapRef.current?.flyTo(cov.lat, cov.lon, 11);
+                  }}
+                  onOpacityChange={setCovOpacity}
+                  onToggleWeak={(v) => {
+                    setShowWeak(v);
+                    setOverlayVersion((x) => x + 1);
+                  }}
+                  onToggleStrong={(v) => {
+                    setShowStrong(v);
+                    setOverlayVersion((x) => x + 1);
+                  }}
+                  onToggleSampleMode={() =>
+                    setPickMode((m) => (m === "sample-coverage" ? "none" : "sample-coverage"))
+                  }
+                  onRefreshCoverages={refreshCoverages}
+                  onOpenLinkToPoint={(cov, lat, lon) => {
+                    setExternalLinkSeed({
+                      txSiteId: cov.site_id,
+                      txLat: cov.lat,
+                      txLon: cov.lon,
+                      txName: cov.site_name || cov.name,
+                      rxLat: lat,
+                      rxLon: lon,
+                      rxName: `${lat.toFixed(4)}, ${lon.toFixed(4)}`,
+                      freqMhz: cov.freq_mhz,
+                    });
+                    setPickMode("none");
+                    setActiveTab("links");
+                  }}
+                  onPrintReport={(cov) => void handlePrintReport(cov)}
+                />
+              )}
+            </div>
+          </aside>
+        )}
+
+        <main className="relative flex-1">
+          <MapView
+            ref={mapRef}
+            baseMap={baseMap}
+            sites={sites}
+            selectedSiteId={selectedSiteId}
+            savedLinks={savedLinks}
+            activeLink={activeLinkLine}
+            hoverProfilePoint={hoverProfilePoint}
+            activeCoverage={activeCoverage}
+            coverageOverlayUrl={coverageOverlayUrl}
+            coverageOpacity={covOpacity}
+            pickMode={pickMode}
+            onMapClick={(lat, lon) => void handleMapClick(lat, lon)}
+            onSiteClick={(s) => {
+              setSelectedSiteId(s.id);
+              setActiveTab("sites");
+              setSidebarOpen(true);
+            }}
+            onSiteDragEnd={(s, lat, lon) => void handleSiteDragEnd(s, lat, lon)}
+            onCursorMove={(lat, lon) => setCursorCoords({ lat, lon })}
+          />
+          {cursorCoords && (
+            <div className="pointer-events-none absolute bottom-2 right-12 rounded bg-slate-950/80 px-2 py-0.5 font-mono text-[11px] text-slate-200">
+              {cursorCoords.lat.toFixed(5)}, {cursorCoords.lon.toFixed(5)}
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* Relatório Imprimível (@media print — F6) */}
+      {printReport && (
+        <section className="print-only p-6 text-slate-900">
+          <h1 className="text-xl font-bold">RadioPlan Local — Relatório de Cobertura</h1>
+          <p className="text-sm text-slate-600">{printReport.cov.name}</p>
+          {printReport.snapshotUrl && (
+            <img
+              src={printReport.snapshotUrl}
+              alt="Mapa de cobertura"
+              className="my-4 max-h-[420px] w-full rounded border border-slate-300 object-contain"
+            />
+          )}
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            <div><b>Site:</b> {printReport.cov.site_name || printReport.cov.name}</div>
+            <div><b>Frequência:</b> {printReport.cov.freq_mhz} MHz</div>
+            <div><b>Decimal:</b> {printReport.cov.lat.toFixed(6)}, {printReport.cov.lon.toFixed(6)}</div>
+            {printReport.coords && (
+              <>
+                <div><b>DMS:</b> {printReport.coords.dms.formatted}</div>
+                <div><b>QRA:</b> {printReport.coords.qra.qra6} / {printReport.coords.qra.qra8}</div>
+                {printReport.coords.utm && <div><b>UTM:</b> {printReport.coords.utm.formatted}</div>}
+              </>
+            )}
+            <div><b>Alcance:</b> {printReport.cov.max_range_km} km ({printReport.cov.resolution})</div>
+            <div><b>Limiares:</b> Fraco {printReport.cov.weak_threshold_dbm} dBm / Forte {printReport.cov.strong_threshold_dbm} dBm</div>
+            <div><b>Área Fraco:</b> {printReport.cov.weak_area_km2.toFixed(2)} km²</div>
+            <div><b>Área Forte:</b> {printReport.cov.strong_area_km2.toFixed(2)} km²</div>
+            <div><b>Área Total:</b> {printReport.cov.total_area_km2.toFixed(2)} km²</div>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
