@@ -1,0 +1,68 @@
+== artefatos copiados ==
+-rw-r--r-- 1 box box  859763 Dec 24 16:00 verificacao/m6_rework_combinado.pdf
+-rw-r--r-- 1 box box 1050972 Dec 24 16:00 verificacao/m6_rework_combinado_mapa.png
+== zero dist ==
+ZERO_DIST_OK
+== git ==
+0c7ea1a Marco 5: antenas .ant Radio Mobile + diagramas interativos 2D (H/V) e 3D + integracao RF em coberturas e enlaces
+ M backend/radioplan/antennas.py
+ M backend/radioplan/api.py
+ M backend/radioplan/coverage.py
+ M backend/radioplan/db.py
+ D backend/radioplan/static_app/assets/index-BihXyxuH.js
+ D backend/radioplan/static_app/assets/index-UhmDZvH9.css
+ M backend/radioplan/static_app/index.html
+ M frontend/src/App.tsx
+ M frontend/src/components/CombineCoveragePanel.tsx
+ M frontend/src/components/CoverageTab.tsx
+ M frontend/src/components/LinksTab.tsx
+ M frontend/src/components/MapView.tsx
+ M frontend/src/lib/api.ts
+ M frontend/src/types.ts
+ M pyproject.toml
+ M requirements.txt
+ M tests/test_marco5_offline.py
+?? DECISAO_MARCO6.md
+?? backend/radioplan/fonts/
+?? backend/radioplan/pdf_export.py
+?? backend/radioplan/static_app/assets/index-B0PXvtjP.js
+?? backend/radioplan/static_app/assets/index-DssD1LOZ.css
+?? frontend/src/lib/mapExport.ts
+?? tests/test_marco6_offline.py
+?? verificacao/m6_cmd1_deps_frontend_build.txt
+?? verificacao/m6_cmd2_frontend_units.txt
+?? verificacao/m6_cmd3_pytest_offline.txt
+?? verificacao/m6_cmd4_pytest_network.txt
+?? verificacao/m6_cmd5_smoke_uvicorn_cdp.txt
+?? verificacao/m6_cmd6_scripts.txt
+?? verificacao/m6_rework_cmd1_frontend.txt
+?? verificacao/m6_rework_cmd2_pytest_offline.txt
+?? verificacao/m6_rework_cmd3_smoke_uvicorn_cdp.txt
+?? verificacao/m6_rework_cmd4_checks.txt
+?? verificacao/m6_rework_combinado.pdf
+?? verificacao/m6_rework_combinado_mapa.png
+?? verificacao/m6_rework_inspect_png.py
+?? verificacao/m6_rework_pdf_post_map_image.png
+?? verificacao/m6_rework_smoke_cdp.mjs
+?? verificacao/m6_rework_smoke_run.sh
+?? verificacao/m6_smoke_cdp.mjs
+== start.bat ==
+start.bat CRLF=69 LF_ONLY=0
+START_BAT_CRLF_OK
+== getMap passado ao CombineCoveragePanel ==
+382:          getMap={getMap}
+== rótulos ==
+frontend/src/components/LinksTab.tsx:631:          Usar Modelo Dois Raios (LoS)
+frontend/src/components/CoverageTab.tsx:539:            <option value="media">Média (Padrão · 360×120 · ~8 s)</option>
+== NB1 detector presente ==
+89:function isCanvasBlankOrBlack(ctx: CanvasRenderingContext2D, w: number, h: number): boolean {
+160:          if (isCanvasBlankOrBlack(ctx, mapW, mapH)) {
+== pdftotext mojibake ==
+ocorrencias_?=0
+== processos ==
+ZERO_ORPHANS_OK
+NB1 preto: true
+NB1 transparente: true
+NB1 mapa claro OSM: false
+NB1 satélite escuro c/ 1 pixel visível: false
+NB1 estilo escuro: false

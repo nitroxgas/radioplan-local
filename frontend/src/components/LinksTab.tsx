@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { Save, Copy, Trash2, AlertTriangle, Plus } from "lucide-react";
+import { Save, Copy, Trash2, AlertTriangle, Plus, Pencil, FileText, X } from "lucide-react";
+import type maplibregl from "maplibre-gl";
+import { downloadBlob } from "../lib/mapExport";
 import { api } from "../lib/api";
 import {
   dbmToUv,
@@ -36,6 +38,7 @@ interface LinksTabProps {
     line: { txLat: number; txLon: number; rxLat: number; rxLon: number; fadeMarginDb?: number } | null
   ) => void;
   onHoverProfilePoint: (pt: ProfilePoint | null) => void;
+  getMap?: () => maplibregl.Map | null;
 }
 
 export function LinksTab({
@@ -48,8 +51,12 @@ export function LinksTab({
   onRefreshPresets,
   onActiveLinkChange,
   onHoverProfilePoint,
+  getMap,
 }: LinksTabProps) {
   const [linkName, setLinkName] = useState("Novo Enlace");
+  const [editingLinkId, setEditingLinkId] = useState<number | null>(null);
+  const [editingLinkName, setEditingLinkName] = useState<string>("");
+  const [exportingPdf, setExportingPdf] = useState(false);
   const [txSiteId, setTxSiteId] = useState<string>("");
   const [rxSiteId, setRxSiteId] = useState<string>("");
   const [customRx, setCustomRx] = useState<{ lat: number; lon: number; name: string } | null>(null);
@@ -272,12 +279,106 @@ export function LinksTab({
     sites,
   ]);
 
+  function handleStartEditLink(lk: LinkRecord) {
+    const p = (lk.params || {}) as Record<string, unknown>;
+    setEditingLinkId(lk.id);
+    setEditingLinkName(lk.name);
+    setLinkName(lk.name);
+    if (lk.tx_site_id) setTxSiteId(String(lk.tx_site_id));
+    if (lk.rx_site_id) {
+      setRxSiteId(String(lk.rx_site_id));
+      setCustomRx(null);
+    } else {
+      setRxSiteId("");
+      setCustomRx({ lat: lk.rx_lat, lon: lk.rx_lon, name: lk.rx_name || "Ponto RX" });
+    }
+    setTxHeight(String(lk.tx_antenna_height_m ?? 9));
+    setRxHeight(String(lk.rx_antenna_height_m ?? 9));
+    setFreqMhz(String(lk.freq_mhz ?? 919.875));
+    const pw = Number(p.tx_power_w ?? 0.6);
+    if (Number.isFinite(pw) && pw > 0) {
+      const dbm = wattsToDbm(pw);
+      setTxPowerDbm(dbm);
+      setTxPowerDbmText(formatNum(dbm, 2));
+      setTxPowerWText(formatWatts(pw));
+    }
+    if (p.rx_sensitivity_dbm !== undefined && p.rx_sensitivity_dbm !== null) {
+      const s = Number(p.rx_sensitivity_dbm);
+      if (Number.isFinite(s)) {
+        setSensDbm(s);
+        setSensDbmText(formatNum(s, 2));
+        setSensUvText(formatNum(dbmToUv(s), 4));
+      }
+    }
+    if (p.tx_line_loss_db !== undefined) setTxLoss(String(p.tx_line_loss_db));
+    if (p.tx_antenna_gain_dbi !== undefined) setTxGain(String(p.tx_antenna_gain_dbi));
+    if (p.rx_antenna_gain_dbi !== undefined) setRxGain(String(p.rx_antenna_gain_dbi));
+    if (p.rx_line_loss_db !== undefined) setRxLoss(String(p.rx_line_loss_db));
+    if (p.reliability_pct !== undefined) setReliability(String(p.reliability_pct));
+    if (p.use_two_rays !== undefined) setUseTwoRays(Boolean(p.use_two_rays));
+    const txAid = (lk as unknown as { tx_antenna_id?: number | null }).tx_antenna_id ?? (p.tx_antenna_id as number | null | undefined) ?? null;
+    const rxAid = (lk as unknown as { rx_antenna_id?: number | null }).rx_antenna_id ?? (p.rx_antenna_id as number | null | undefined) ?? null;
+    setTxAntennaId(txAid);
+    setRxAntennaId(rxAid);
+    setTxAutoAlign(p.tx_auto_align !== undefined ? Boolean(p.tx_auto_align) : true);
+    setRxAutoAlign(p.rx_auto_align !== undefined ? Boolean(p.rx_auto_align) : true);
+    setTxAntAz(String(p.tx_antenna_azimuth_deg ?? 0));
+    setRxAntAz(String(p.rx_antenna_azimuth_deg ?? 0));
+    setTxTilt(String(p.tx_tilt_deg ?? 0));
+    setRxTilt(String(p.rx_tilt_deg ?? 0));
+  }
+
+  function handleCancelEditLink() {
+    setEditingLinkId(null);
+    setEditingLinkName("");
+  }
+
   async function handleSaveLink(asCopy: boolean) {
     const payload = buildPayload();
     if (!payload) return;
+    if (editingLinkId !== null && !asCopy) {
+      const finalName = linkName.trim() || editingLinkName || "Enlace";
+      await api.updateLink(editingLinkId, { ...payload, name: finalName, description: "" });
+      setEditingLinkName(finalName);
+      await onRefreshLinks();
+      return;
+    }
     const finalName = asCopy ? `${linkName.trim() || "Enlace"} (cópia)` : linkName.trim() || "Enlace";
     await api.saveLink({ ...payload, name: finalName, description: "" });
+    if (asCopy) {
+      setEditingLinkId(null);
+      setEditingLinkName("");
+    }
     await onRefreshLinks();
+  }
+
+  async function handleExportLinkPdf() {
+    const payload = buildPayload();
+    if (!payload) return;
+    setExportingPdf(true);
+    try {
+      let mapImageBase64: string | null = null;
+      const m = getMap?.();
+      if (m) {
+        try {
+          mapImageBase64 = m.getCanvas().toDataURL("image/png");
+        } catch {
+          mapImageBase64 = null;
+        }
+      }
+      const blob = editingLinkId !== null
+        ? await api.exportSavedLinkPdf(editingLinkId, mapImageBase64)
+        : await api.exportLinkPdf({
+            ...payload,
+            name: linkName.trim() || "Enlace Ponto-a-Ponto",
+            map_image_base64: mapImageBase64,
+          });
+      downloadBlob(blob, `${(linkName.trim() || "enlace").replace(/[^a-zA-Z0-9_-]+/g, "_")}.pdf`);
+    } catch (err) {
+      setCalcErr(err instanceof Error ? err.message : "Erro ao gerar PDF do enlace");
+    } finally {
+      setExportingPdf(false);
+    }
   }
 
   async function handleCreatePreset() {
@@ -527,24 +628,44 @@ export function LinksTab({
         )}
         <label className="col-span-2 flex items-center gap-2 text-[11px] text-slate-300">
           <input type="checkbox" checked={useTwoRays} onChange={(e) => setUseTwoRays(e.target.checked)} />
-          Usar reflexão em dois raios (Two-Ray em LoS)
+          Usar Modelo Dois Raios (LoS)
         </label>
-        <div className="col-span-2 flex gap-2">
+        {editingLinkId !== null && (
+          <div className="col-span-2 flex items-center justify-between rounded border border-amber-500/50 bg-amber-950/40 px-2 py-1 text-[11px] text-amber-200">
+            <span className="truncate font-medium">Editando: {editingLinkName}</span>
+            <button
+              type="button"
+              onClick={handleCancelEditLink}
+              className="flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-amber-200 hover:bg-amber-900/60"
+            >
+              <X className="h-3 w-3" /> Cancelar edição
+            </button>
+          </div>
+        )}
+        <div className="col-span-2 flex flex-wrap gap-1.5">
           <button
             type="button"
             disabled={!result}
             onClick={() => void handleSaveLink(false)}
-            className="flex flex-1 items-center justify-center gap-1 rounded bg-sky-600 py-1.5 font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+            className="flex flex-1 items-center justify-center gap-1 rounded bg-sky-600 px-2 py-1.5 font-medium text-white hover:bg-sky-500 disabled:opacity-40"
           >
-            <Save className="h-3.5 w-3.5" /> Salvar
+            <Save className="h-3.5 w-3.5" /> {editingLinkId !== null ? "Atualizar enlace" : "Salvar"}
           </button>
           <button
             type="button"
             disabled={!result}
             onClick={() => void handleSaveLink(true)}
-            className="flex items-center justify-center gap-1 rounded border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+            className="flex items-center justify-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1.5 text-slate-200 hover:bg-slate-700 disabled:opacity-40"
           >
-            <Copy className="h-3.5 w-3.5" /> Cópia
+            <Copy className="h-3.5 w-3.5" /> Salvar como cópia
+          </button>
+          <button
+            type="button"
+            disabled={!result || exportingPdf}
+            onClick={() => void handleExportLinkPdf()}
+            className="flex items-center justify-center gap-1 rounded border border-emerald-700 bg-emerald-950/60 px-2 py-1.5 text-emerald-200 hover:bg-emerald-900/60 disabled:opacity-40"
+          >
+            <FileText className="h-3.5 w-3.5" /> {exportingPdf ? "PDF..." : "Baixar PDF"}
           </button>
         </div>
       </div>
@@ -564,7 +685,7 @@ export function LinksTab({
               className="rounded-full px-2 py-0.5 text-[11px] font-bold text-slate-950"
               style={{ background: fadeMarginColor(result.fade_margin_db) }}
             >
-              Fade Margin: {result.fade_margin_db >= 0 ? "+" : ""}{result.fade_margin_db.toFixed(2)} dB
+              Margem de Desvanecimento: {result.fade_margin_db >= 0 ? "+" : ""}{result.fade_margin_db.toFixed(2)} dB
             </span>
           </div>
           <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
@@ -616,16 +737,28 @@ export function LinksTab({
                   {lk.freq_mhz} MHz • FM {(lk.result?.fade_margin_db ?? 0).toFixed(1)} dB
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={async () => {
-                  await api.deleteLink(lk.id);
-                  await onRefreshLinks();
-                }}
-                className="rounded p-1 text-slate-400 hover:text-red-400"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
+              <div className="flex items-center gap-0.5">
+                <button
+                  type="button"
+                  title="Editar enlace"
+                  onClick={() => handleStartEditLink(lk)}
+                  className="rounded p-1 text-slate-400 hover:text-sky-400"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  title="Excluir enlace"
+                  onClick={async () => {
+                    await api.deleteLink(lk.id);
+                    if (editingLinkId === lk.id) handleCancelEditLink();
+                    await onRefreshLinks();
+                  }}
+                  className="rounded p-1 text-slate-400 hover:text-red-400"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
           ))}
         </div>

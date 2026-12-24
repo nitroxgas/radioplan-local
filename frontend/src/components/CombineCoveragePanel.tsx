@@ -1,5 +1,7 @@
 import { useMemo, useState } from "react";
-import { Layers, Download, Printer, Trash2, CheckSquare, Square, AlertTriangle } from "lucide-react";
+import { Layers, Download, Printer, Trash2, CheckSquare, Square, AlertTriangle, Pencil, FileText, X, Copy } from "lucide-react";
+import type maplibregl from "maplibre-gl";
+import { composeMapPng, downloadBlob, downloadDataUrl } from "../lib/mapExport";
 import { api } from "../lib/api";
 import type { CombinedCoverageMode, CombinedCoverageRecord, CoverageRecord } from "../types";
 
@@ -20,6 +22,7 @@ interface CombineCoveragePanelProps {
   onToggleStrong: (v: boolean) => void;
   onRefreshCombined: () => Promise<void>;
   onPrintCombined: (c: CombinedCoverageRecord, mode: CombinedCoverageMode) => void;
+  getMap?: () => maplibregl.Map | null;
 }
 
 const BAND_CHIPS: Array<{ id: BandFilter; label: string; min?: number; max?: number }> = [
@@ -46,6 +49,7 @@ export function CombineCoveragePanel(props: CombineCoveragePanelProps) {
     onToggleStrong,
     onRefreshCombined,
     onPrintCombined,
+    getMap,
   } = props;
 
   const [query, setQuery] = useState("");
@@ -56,6 +60,9 @@ export function CombineCoveragePanel(props: CombineCoveragePanelProps) {
   const [combName, setCombName] = useState("");
   const [combining, setCombining] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [editingCombinedId, setEditingCombinedId] = useState<number | null>(null);
+  const [editingCombinedName, setEditingCombinedName] = useState<string>("");
+  const [exporting, setExporting] = useState<string | null>(null);
 
   const filteredCoverages = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -85,19 +92,47 @@ export function CombineCoveragePanel(props: CombineCoveragePanelProps) {
     setSelectedIds([]);
   }
 
-  async function handleCombine() {
-    if (selectedIds.length < 2) return;
-    setCombining(true);
+  function handleStartEditCombined(c: CombinedCoverageRecord) {
+    setEditingCombinedId(c.id);
+    setEditingCombinedName(c.name);
+    setCombName(c.name);
+    setSelectedIds(c.coverage_ids.slice());
+    onModeChange(c.mode);
+    onSelectCombined(c);
+  }
+
+  function handleCancelEditCombined() {
+    setEditingCombinedId(null);
+    setEditingCombinedName("");
+  }
+
+  async function handleCombine(asNew = false) {
     setErr(null);
+    if (selectedIds.length < 2) {
+      setErr("Selecione pelo menos 2 coberturas para combinar.");
+      return;
+    }
+    setCombining(true);
     try {
-      const created = await api.combineCoverages({
+      const isUpdate = editingCombinedId !== null && !asNew;
+      const body = {
         coverage_ids: selectedIds,
-        name: combName.trim() || undefined,
+        name: (asNew ? `${combName.trim() || "Combinação"} (cópia)` : combName.trim()) || undefined,
         mode: combinedMode,
-      });
+        opacity,
+      };
+      const saved = isUpdate
+        ? await api.updateCombinedCoverage(editingCombinedId, body)
+        : await api.combineCoverages(body);
       await onRefreshCombined();
-      onSelectCombined(created);
-      setCombName("");
+      onSelectCombined(saved);
+      if (isUpdate) {
+        setEditingCombinedName(saved.name);
+      } else {
+        setEditingCombinedId(null);
+        setEditingCombinedName("");
+        setCombName("");
+      }
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Erro ao combinar coberturas");
     } finally {
@@ -105,9 +140,64 @@ export function CombineCoveragePanel(props: CombineCoveragePanelProps) {
     }
   }
 
-  const pngUrl = activeCombined
-    ? "/api/coverages/combined/" + activeCombined.id + "/overlay.png?mode=" + combinedMode + "&show_weak=" + showWeak + "&show_strong=" + showStrong
-    : "";
+  async function buildCombinedMapPng(comb: CombinedCoverageRecord): Promise<string> {
+    const legend =
+      combinedMode === "overlap"
+        ? [
+            { color: "#3b82f6", label: "1 estação" },
+            { color: "#facc15", label: "2 estações" },
+            { color: "#ef4444", label: "3+ estações" },
+          ]
+        : [
+            { color: comb.weak_color || "#ffff00", label: `Fraco (${comb.area_weak_km2.toFixed(1)} km²)` },
+            { color: comb.strong_color || "#00ff00", label: `Forte (${comb.area_strong_km2.toFixed(1)} km²)` },
+          ];
+    return composeMapPng({
+      map: getMap?.() ?? null,
+      title: comb.name,
+      subtitle: `${comb.sources.length} estações · Total ${comb.area_total_km2.toFixed(1)} km² · Sobreposição 2+ ${comb.area_overlap_2plus_km2.toFixed(1)} km²`,
+      legend,
+      markers: comb.sources.map((s) => ({
+        lat: s.lat,
+        lon: s.lon,
+        label: s.site_name || s.name,
+        color: "#dc2626",
+      })),
+      fallbackOverlayUrl: `/api/coverages/combined/${comb.id}/overlay.png?mode=${combinedMode}&show_weak=${showWeak}&show_strong=${showStrong}`,
+      bounds: comb.bounds,
+    });
+  }
+
+  async function handleExportPngWithMap(comb: CombinedCoverageRecord) {
+    setExporting("png");
+    try {
+      const dataUrl = await buildCombinedMapPng(comb);
+      downloadDataUrl(dataUrl, `combinacao_${comb.id}_${combinedMode}_mapa.png`);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Erro ao exportar PNG com mapa");
+    } finally {
+      setExporting(null);
+    }
+  }
+
+  async function handleExportPdf(comb: CombinedCoverageRecord) {
+    setExporting("pdf");
+    try {
+      let mapB64: string | null = null;
+      try {
+        mapB64 = await buildCombinedMapPng(comb);
+      } catch {
+        mapB64 = null;
+      }
+      const blob = await api.exportCombinedPdf(comb.id, combinedMode, mapB64);
+      downloadBlob(blob, `combinacao_${comb.id}_${combinedMode}.pdf`);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Erro ao exportar PDF");
+    } finally {
+      setExporting(null);
+    }
+  }
+
   const kmzUrl = activeCombined
     ? "/api/coverages/combined/" + activeCombined.id + "/export.kmz?mode=" + combinedMode + "&show_weak=" + showWeak + "&show_strong=" + showStrong
     : "";
@@ -213,15 +303,43 @@ export function CombineCoveragePanel(props: CombineCoveragePanelProps) {
           className="mt-2 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100"
         />
 
-        <button
-          type="button"
-          disabled={selectedIds.length < 2 || combining}
-          onClick={() => void handleCombine()}
-          className="mt-2 flex w-full items-center justify-center gap-1.5 rounded bg-sky-600 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
-        >
-          <Layers className="h-3.5 w-3.5" />
-          {combining ? "Combinando..." : "Combinar selecionadas (" + selectedIds.length + ")"}
-        </button>
+{editingCombinedId !== null && (
+          <div className="mt-2 flex items-center justify-between rounded border border-amber-500/50 bg-amber-950/40 px-2 py-1 text-[11px] text-amber-200">
+            <span className="truncate font-medium">Editando combinação: {editingCombinedName}</span>
+            <button
+              type="button"
+              onClick={handleCancelEditCombined}
+              className="flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-amber-200 hover:bg-amber-900/60"
+            >
+              <X className="h-3 w-3" /> Cancelar
+            </button>
+          </div>
+        )}
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            disabled={selectedIds.length < 2 || combining}
+            onClick={() => void handleCombine(false)}
+            className="flex flex-1 items-center justify-center gap-1.5 rounded bg-sky-600 px-2 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+          >
+            <Layers className="h-3.5 w-3.5" />
+            {combining
+              ? "Combinando..."
+              : editingCombinedId !== null
+                ? "Atualizar combinação (" + selectedIds.length + ")"
+                : "Combinar selecionadas (" + selectedIds.length + ")"}
+          </button>
+          {editingCombinedId !== null && (
+            <button
+              type="button"
+              disabled={selectedIds.length < 2 || combining}
+              onClick={() => void handleCombine(true)}
+              className="flex items-center justify-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1.5 text-xs text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+            >
+              <Copy className="h-3.5 w-3.5" /> Salvar como nova combinação
+            </button>
+          )}
+        </div>
 
         {err && <div className="mt-1.5 text-[11px] text-red-400">{err}</div>}
       </div>
@@ -330,13 +448,22 @@ export function CombineCoveragePanel(props: CombineCoveragePanelProps) {
           )}
 
           <div className="flex flex-wrap gap-1.5">
-            <a
-              href={pngUrl}
-              download={"combinacao_" + activeCombined.id + "_" + combinedMode + ".png"}
-              className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
+            <button
+              type="button"
+              disabled={exporting !== null}
+              onClick={() => void handleExportPngWithMap(activeCombined)}
+              className="inline-flex items-center gap-1 rounded bg-sky-700 px-2 py-1 text-[11px] font-medium text-white hover:bg-sky-600 disabled:opacity-40"
             >
-              <Download className="h-3 w-3" /> Baixar PNG
-            </a>
+              <Download className="h-3 w-3" /> {exporting === "png" ? "PNG..." : "Baixar PNG (com mapa)"}
+            </button>
+            <button
+              type="button"
+              disabled={exporting !== null}
+              onClick={() => void handleExportPdf(activeCombined)}
+              className="inline-flex items-center gap-1 rounded bg-emerald-800 px-2 py-1 text-[11px] font-medium text-white hover:bg-emerald-700 disabled:opacity-40"
+            >
+              <FileText className="h-3 w-3" /> {exporting === "pdf" ? "PDF..." : "Baixar PDF"}
+            </button>
             <a
               href={kmzUrl}
               download={"combinacao_" + activeCombined.id + "_" + combinedMode + ".kmz"}
@@ -375,19 +502,33 @@ export function CombineCoveragePanel(props: CombineCoveragePanelProps) {
                     {c.sources.length} est. • {c.area_total_km2.toFixed(1)} km² • +{c.gain_km2.toFixed(1)} km²
                   </div>
                 </div>
-                <button
-                  type="button"
-                  title="Excluir combinação"
-                  onClick={async (e) => {
-                    e.stopPropagation();
-                    await api.deleteCombinedCoverage(c.id);
-                    if (activeCombined?.id === c.id) onSelectCombined(null);
-                    await onRefreshCombined();
-                  }}
-                  className="rounded p-1 text-slate-400 hover:text-red-400"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+                <div className="flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    title="Editar combinação"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleStartEditCombined(c);
+                    }}
+                    className="rounded p-1 text-slate-400 hover:text-sky-400"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Excluir combinação"
+                    onClick={async (e) => {
+                      e.stopPropagation();
+                      await api.deleteCombinedCoverage(c.id);
+                      if (editingCombinedId === c.id) handleCancelEditCombined();
+                      if (activeCombined?.id === c.id) onSelectCombined(null);
+                      await onRefreshCombined();
+                    }}
+                    className="rounded p-1 text-slate-400 hover:text-red-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
             ))}
           </div>

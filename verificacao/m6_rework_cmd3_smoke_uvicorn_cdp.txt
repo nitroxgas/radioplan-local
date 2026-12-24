@@ -1,0 +1,123 @@
+PORT_8765_FREE
+OUT_DIR=/tmp/m6_rework_smoke.ooI3ZC
+PORT_BEFORE_START_FREE
+SEED_OK: {
+  covIds: [ 1, 2 ],
+  comb: 1,
+  sources: [ [ -27.585, -48.532 ], [ -27.593, -48.565 ] ]
+}
+MAP_WEBGL: {
+  w: 1060,
+  h: 765,
+  cssW: 1060,
+  cssH: 765,
+  dpr: 1,
+  distinctColors: 5410,
+  darkFrac: 0
+}
+CDP_RESULT: {
+  "nb4": {
+    "hasNewLabel": true,
+    "hasRedundant": false,
+    "hasFadeMargin": false
+  },
+  "resOptions": [
+    "OSM Estrada",
+    "OpenTopoMap",
+    "Satélite Esri",
+    "OSM Cinza",
+    "Selecione o site...",
+    "Morro da Cruz",
+    "Ponte Hercílio",
+    "Omni",
+    "Ellipse",
+    "Cardio",
+    "Yagi",
+    "Rápida (180×60 · ~3 s)",
+    "Média (Padrão · 360×120 · ~8 s)",
+    "Alta (360×180 · ~15 s)",
+    "Ultra (720×240 · ~40 s)",
+    "Máxima (1080×320 · ~85 s)"
+  ],
+  "mapInfo": {
+    "w": 1060,
+    "h": 765,
+    "cssW": 1060,
+    "cssH": 765,
+    "dpr": 1,
+    "distinctColors": 5410,
+    "darkFrac": 0
+  },
+  "pngDlName": "combinacao_1_best_signal_mapa.png",
+  "pngPath": "/tmp/m6_rework_smoke.ooI3ZC/combinado_mapa.png",
+  "pdfPost": {
+    "url": "http://127.0.0.1:8765/api/coverages/combined/1/export.pdf?mode=best_signal",
+    "mode": "best_signal",
+    "mapB64Chars": 1401318
+  },
+  "sentPath": "/tmp/m6_rework_smoke.ooI3ZC/pdf_post_map_image.png",
+  "pdfPath": "/tmp/m6_rework_smoke.ooI3ZC/combinado.pdf",
+  "consoleErrors": [],
+  "pageErrors": [],
+  "httpErrors": []
+}
+REWORK_SMOKE_BROWSER_PASS
+SMOKE_RC=0
+[{"id":2,"name":"Cobertura Smoke B","description":"","site_id":2,"site_name":"Ponte Hercílio","lat":-27.593,"lon":-48.565,"antenna_height_m":12.0,"mobile_height_m":3.0,"freq_mhz":915.0,"resolution":"rapida","max_range_km":3.0,"weak_threshold_dbm":-117.46,"strong_threshold_dbm":-107.46,"north":-27.5
+== uvi.log ==
+== inspeção PNG combinado + imagem enviada no POST ==
+{"file": "/tmp/m6_rework_smoke.ooI3ZC/combinado_mapa.png", "size": [1060, 857], "mapArea": [1060, 765], "distinctColorsQuant8": 4000, "darkFrac": 0.0, "transparentFrac": 0.0, "meanLum": 187.4, "redMarkerPixels": 174, "redMarkerClustersX": 2, "isFallbackGrid1000x712": false, "footerMean": [22.4, 30.9, 48.7]}
+{"file": "/tmp/m6_rework_smoke.ooI3ZC/pdf_post_map_image.png", "size": [1060, 857], "mapArea": [1060, 765], "distinctColorsQuant8": 4000, "darkFrac": 0.0, "transparentFrac": 0.0, "meanLum": 187.4, "redMarkerPixels": 174, "redMarkerClustersX": 2, "isFallbackGrid1000x712": false, "footerMean": [22.4, 30.9, 48.7]}
+== pdfimages -list ==
+page   num  type   width height color comp bpc  enc interp  object ID x-ppi y-ppi size ratio
+--------------------------------------------------------------------------------------------
+   1     0 image    1060   857  rgb     3   8  image  no         5  0   202   202  813K  31%
+== pdftotext ==
+RadioPlan Local — Relatório de Cobertura Combinada
+Combinação Rework M6 — Melhor Sinal (Fraco/Forte) • Gerado em 24/12/2026 16:00
+
+Resumo da Combinação
+Modo de Visualização
+
+Melhor Sinal (Fraco/Forte) — Melhor classe de sinal entre estações (Fraco / Forte)
+
+Estações Combinadas
+
+2 coberturas
+
+Área Total Combinada
+
+43.88 km²
+
+Área Forte / Fraco
+
+Forte: 41.48 km² • Fraco: 2.40 km²
+
+Sobreposição (≥ 2 est.)
+
+0.39 km²
+
+Ganho vs Maior Indiv.
+
++16.04 km²
+
+Estações Participantes
+Cobertura / Site
+
+Coordenadas
+
+Frequência
+
+Área Indiv.
+
+Morro da Cruz
+
+-27.5850°, -48.5320°
+
+915.0 MHz
+
+16.31 km²
+
+linhas_com_interrogacao=0
+== processos após cleanup (uvicorn/serve.py/porta 9232) ==
+ZERO_ORPHANS_OK

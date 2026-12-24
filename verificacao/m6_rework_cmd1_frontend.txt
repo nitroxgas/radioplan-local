@@ -1,0 +1,38 @@
+
+> radioplan-frontend@0.3.0 build
+> vite build
+
+vite v6.4.6 building for production...
+transforming...
+✓ 1646 modules transformed.
+rendering chunks...
+computing gzip size...
+../backend/radioplan/static_app/index.html                     0.83 kB │ gzip:   0.51 kB
+../backend/radioplan/static_app/assets/index-DssD1LOZ.css     87.97 kB │ gzip:  14.17 kB
+../backend/radioplan/static_app/assets/index-B0PXvtjP.js   1,421.92 kB │ gzip: 389.36 kB
+
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-manualchunks
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+✓ built in 4.28s
+
+> radioplan-frontend@0.3.0 test:units
+> node --experimental-strip-types --test src/lib/rfUnits.test.ts src/lib/antennaGeometry.test.ts
+
+✔ rotação polar e interpolação circular 359° -> 0° (0.742141ms)
+✔ sampleVerticalAtten usa plano real ou estimativa suave quando nulo (0.196175ms)
+✔ build3DMeshQuads gera 36x18=648 quads ordenados por profundidade e reage à câmera (5.086386ms)
+✔ conversões 50 ohm coerentes com M1 (0.738171ms)
+✔ round-trip W <-> dBm e dBm <-> uV sem drift (20 alternâncias) (0.182161ms)
+✔ NB6: formatWatts adaptativo nunca exibe '0' para potência muito baixa (0.264296ms)
+✔ entradas inválidas rejeitadas (0.219927ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 7
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 101.640539
+ZERO_DIST_OK

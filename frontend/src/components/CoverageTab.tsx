@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
-import { Play, XCircle, Trash2, Download, Printer, Crosshair, ArrowRight } from "lucide-react";
+import { Play, XCircle, Trash2, Download, Printer, Crosshair, ArrowRight, Pencil, FileText, X, Copy, Check } from "lucide-react";
+import type maplibregl from "maplibre-gl";
+import { composeMapPng, downloadBlob, downloadDataUrl } from "../lib/mapExport";
 import { api } from "../lib/api";
 import { dbmToUv, dbmToWatts, formatJobStatus, formatNum, formatWatts, uvToDbm, wattsToDbm } from "../lib/rfUnits";
 import { CombineCoveragePanel } from "./CombineCoveragePanel";
@@ -45,6 +47,7 @@ interface CoverageTabProps {
   onOpenLinkToPoint: (cov: CoverageRecord, lat: number, lon: number) => void;
   onPrintReport: (cov: CoverageRecord) => void;
   onPrintCombined: (comb: CombinedCoverageRecord, mode: CombinedCoverageMode) => void;
+  getMap?: () => maplibregl.Map | null;
 }
 
 export function CoverageTab({
@@ -76,6 +79,7 @@ export function CoverageTab({
   onOpenLinkToPoint,
   onPrintReport,
   onPrintCombined,
+  getMap,
 }: CoverageTabProps) {
   const [name, setName] = useState("Cobertura Local");
   const [siteId, setSiteId] = useState<string>("");
@@ -104,7 +108,10 @@ export function CoverageTab({
   const [weakColor, setWeakColor] = useState("#ffff00");
   const [strongColor, setStrongColor] = useState("#00ff00");
   const [maxRangeKm, setMaxRangeKm] = useState("15");
-  const [resolution, setResolution] = useState<"rapida" | "media" | "alta">("rapida");
+  const [resolution, setResolution] = useState<"rapida" | "media" | "alta" | "ultra" | "maxima">("rapida");
+  const [editingCoverageId, setEditingCoverageId] = useState<number | null>(null);
+  const [editingCoverageName, setEditingCoverageName] = useState<string>("");
+  const [exporting, setExporting] = useState<string | null>(null);
 
   const [job, setJob] = useState<CoverageJobStatus | null>(null);
   const [formErr, setFormErr] = useState<string | null>(null);
@@ -161,7 +168,62 @@ export function CoverageTab({
     setAntennaType(p.antenna_type);
   }
 
-  async function handleStartJob() {
+  function handleStartEditCoverage(c: CoverageRecord) {
+    const p = (c.params || {}) as Record<string, unknown>;
+    setEditingCoverageId(c.id);
+    setEditingCoverageName(c.name);
+    setName(c.name);
+    if (c.site_id) setSiteId(String(c.site_id));
+    setFreqMhz(String(c.freq_mhz));
+    const pw = Number(p.tx_power_w ?? 1.0);
+    if (Number.isFinite(pw) && pw > 0) {
+      const dbm = wattsToDbm(pw);
+      setTxPowerDbm(dbm);
+      setTxPowerDbmText(formatNum(dbm, 2));
+      setTxPowerWText(formatWatts(pw));
+    }
+    setWeakDbm(c.weak_threshold_dbm);
+    setWeakDbmText(formatNum(c.weak_threshold_dbm, 2));
+    setWeakUvText(formatNum(dbmToUv(c.weak_threshold_dbm), 3));
+    setStrongMarginDb(formatNum(Math.max(1, c.strong_threshold_dbm - c.weak_threshold_dbm), 1));
+    setTxHeight(String(c.antenna_height_m ?? 12));
+    setMobileHeight(String(c.mobile_height_m ?? 3));
+    if (p.tx_antenna_gain_dbi !== undefined) setTxGain(String(p.tx_antenna_gain_dbi));
+    if (p.rx_antenna_gain_dbi !== undefined) setRxGain(String(p.rx_antenna_gain_dbi));
+    if (p.antenna_type && ["Omni", "Ellipse", "Cardio", "Yagi"].includes(String(p.antenna_type))) {
+      setAntennaType(String(p.antenna_type) as "Omni" | "Ellipse" | "Cardio" | "Yagi");
+    }
+    setCustomAntennaId(c.antenna_id ?? (p.antenna_id as number | null | undefined) ?? null);
+    setAzimuth(String(p.antenna_azimuth_deg ?? 0));
+    setTiltDeg(String(c.tilt_deg ?? p.tilt_deg ?? 0));
+    setBeamwidth(p.h_beamwidth_deg ? String(p.h_beamwidth_deg) : "");
+    setFrontToBack(p.front_to_back_db ? String(p.front_to_back_db) : "");
+    if (p.weak_color) setWeakColor(String(p.weak_color));
+    if (p.strong_color) setStrongColor(String(p.strong_color));
+    setMaxRangeKm(String(c.max_range_km ?? 15));
+    setResolution(c.resolution || "rapida");
+    onSelectCoverage(c);
+  }
+
+  function handleCancelEditCoverage() {
+    setEditingCoverageId(null);
+    setEditingCoverageName("");
+  }
+
+  async function handleRenameCoverage() {
+    if (editingCoverageId === null || !name.trim()) return;
+    setFormErr(null);
+    try {
+      const updated = await api.patchCoverage(editingCoverageId, { name: name.trim() });
+      setEditingCoverageName(updated.name);
+      await onRefreshCoverages();
+      onSelectCoverage(updated);
+    } catch (err) {
+      setFormErr(err instanceof Error ? err.message : "Erro ao renomear cobertura");
+    }
+  }
+
+  async function handleStartJob(asCopy = false) {
     setFormErr(null);
     const s = sites.find((x) => String(x.id) === siteId);
     if (!s) {
@@ -173,9 +235,13 @@ export function CoverageTab({
       setFormErr("Margem Forte deve ser > 0 dB.");
       return;
     }
+    const isReplace = editingCoverageId !== null && !asCopy;
+    const finalName = asCopy
+      ? `${name.trim() || `Cobertura ${s.name}`} (cópia)`
+      : name.trim() || `Cobertura ${s.name}`;
     try {
       const started = await api.startCoverageJob({
-        name: name.trim() || `Cobertura ${s.name}`,
+        name: finalName,
         site_id: s.id,
         site_name: s.name,
         antenna_height_m: Number(txHeight.replace(",", ".")) || 12,
@@ -187,6 +253,8 @@ export function CoverageTab({
         weak_threshold_dbm: weakDbm,
         strong_threshold_dbm: weakDbm + margin,
         antenna_type: antennaType,
+        antenna_id: customAntennaId,
+        tilt_deg: Number(tiltDeg.replace(",", ".")) || 0,
         antenna_azimuth_deg: Number(azimuth.replace(",", ".")) || 0,
         h_beamwidth_deg: beamwidth ? Number(beamwidth.replace(",", ".")) : null,
         front_to_back_db: frontToBack ? Number(frontToBack.replace(",", ".")) : null,
@@ -195,10 +263,61 @@ export function CoverageTab({
         weak_color: weakColor,
         strong_color: strongColor,
         opacity,
+        replace_coverage_id: isReplace ? editingCoverageId : null,
       });
       setJob(started);
+      if (asCopy) {
+        setEditingCoverageId(null);
+        setEditingCoverageName("");
+      }
     } catch (err) {
       setFormErr(err instanceof Error ? err.message : "Erro ao iniciar cobertura");
+    }
+  }
+
+  async function buildCoverageMapPng(cov: CoverageRecord): Promise<string> {
+    const p = (cov.params || {}) as Record<string, unknown>;
+    return composeMapPng({
+      map: getMap?.() ?? null,
+      title: cov.name,
+      subtitle: `${cov.site_name || "TX"} · ${cov.freq_mhz} MHz · Raio ${cov.max_range_km} km · Área total ${cov.total_area_km2.toFixed(1)} km²`,
+      legend: [
+        { color: String(p.weak_color || "#ffff00"), label: `Fraco (${cov.weak_threshold_dbm.toFixed(1)} dBm · ${cov.weak_area_km2.toFixed(1)} km²)` },
+        { color: String(p.strong_color || "#00ff00"), label: `Forte (${cov.strong_threshold_dbm.toFixed(1)} dBm · ${cov.strong_area_km2.toFixed(1)} km²)` },
+      ],
+      markers: [{ lat: cov.lat, lon: cov.lon, label: cov.site_name || "TX", color: "#dc2626" }],
+      fallbackOverlayUrl: `/api/coverages/${cov.id}/overlay.png?show_weak=${showWeak}&show_strong=${showStrong}`,
+      bounds: cov.bounds,
+    });
+  }
+
+  async function handleExportPngWithMap(cov: CoverageRecord) {
+    setExporting("png");
+    try {
+      const dataUrl = await buildCoverageMapPng(cov);
+      downloadDataUrl(dataUrl, `cobertura_${cov.id}_mapa.png`);
+    } catch (err) {
+      setFormErr(err instanceof Error ? err.message : "Erro ao exportar PNG com mapa");
+    } finally {
+      setExporting(null);
+    }
+  }
+
+  async function handleExportPdf(cov: CoverageRecord) {
+    setExporting("pdf");
+    try {
+      let mapB64: string | null = null;
+      try {
+        mapB64 = await buildCoverageMapPng(cov);
+      } catch {
+        mapB64 = null;
+      }
+      const blob = await api.exportCoveragePdf(cov.id, mapB64);
+      downloadBlob(blob, `cobertura_${cov.id}.pdf`);
+    } catch (err) {
+      setFormErr(err instanceof Error ? err.message : "Erro ao exportar PDF");
+    } finally {
+      setExporting(null);
     }
   }
 
@@ -260,6 +379,7 @@ export function CoverageTab({
           onToggleStrong={onToggleStrong}
           onRefreshCombined={onRefreshCombined}
           onPrintCombined={onPrintCombined}
+          getMap={getMap}
         />
       ) : (
         <>
@@ -410,10 +530,16 @@ export function CoverageTab({
         </div>
         <div>
           <label className="text-[10px] text-slate-400">Resolução</label>
-          <select value={resolution} onChange={(e) => setResolution(e.target.value as "rapida" | "media" | "alta")} className="w-full rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100">
-            <option value="rapida">Rápida (180×60)</option>
-            <option value="media">Média (360×120)</option>
-            <option value="alta">Alta (360×180)</option>
+          <select
+            value={resolution}
+            onChange={(e) => setResolution(e.target.value as "rapida" | "media" | "alta" | "ultra" | "maxima")}
+            className="w-full rounded border border-slate-700 bg-slate-950 px-1.5 py-1 text-slate-100"
+          >
+            <option value="rapida">Rápida (180×60 · ~3 s)</option>
+            <option value="media">Média (Padrão · 360×120 · ~8 s)</option>
+            <option value="alta">Alta (360×180 · ~15 s)</option>
+            <option value="ultra">Ultra (720×240 · ~40 s)</option>
+            <option value="maxima">Máxima (1080×320 · ~85 s)</option>
           </select>
         </div>
         <div className="col-span-2 flex items-center gap-3">
@@ -424,14 +550,47 @@ export function CoverageTab({
             Forte <input type="color" value={strongColor} onChange={(e) => setStrongColor(e.target.value)} className="h-5 w-7 bg-transparent" />
           </label>
         </div>
-        <button
-          type="button"
-          onClick={() => void handleStartJob()}
-          disabled={job?.status === "running" || job?.status === "queued"}
-          className="col-span-2 flex items-center justify-center gap-1.5 rounded bg-sky-600 py-1.5 font-medium text-white hover:bg-sky-500 disabled:opacity-40"
-        >
-          <Play className="h-3.5 w-3.5" /> Calcular Cobertura
-        </button>
+{editingCoverageId !== null && (
+          <div className="col-span-2 flex items-center justify-between rounded border border-amber-500/50 bg-amber-950/40 px-2 py-1 text-[11px] text-amber-200">
+            <span className="truncate font-medium">Editando cobertura: {editingCoverageName}</span>
+            <button
+              type="button"
+              onClick={handleCancelEditCoverage}
+              className="flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-amber-200 hover:bg-amber-900/60"
+            >
+              <X className="h-3 w-3" /> Cancelar
+            </button>
+          </div>
+        )}
+        <div className="col-span-2 flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            onClick={() => void handleStartJob(false)}
+            disabled={job?.status === "running" || job?.status === "queued"}
+            className="flex flex-1 items-center justify-center gap-1.5 rounded bg-sky-600 px-2 py-1.5 font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+          >
+            <Play className="h-3.5 w-3.5" /> {editingCoverageId !== null ? "Recalcular e atualizar" : "Calcular Cobertura"}
+          </button>
+          {editingCoverageId !== null && (
+            <>
+              <button
+                type="button"
+                onClick={() => void handleStartJob(true)}
+                disabled={job?.status === "running" || job?.status === "queued"}
+                className="flex items-center justify-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1.5 text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+              >
+                <Copy className="h-3.5 w-3.5" /> Calcular como cópia
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleRenameCoverage()}
+                className="flex items-center justify-center gap-1 rounded border border-emerald-700 bg-emerald-950/60 px-2 py-1.5 text-emerald-200 hover:bg-emerald-900/60"
+              >
+                <Check className="h-3.5 w-3.5" /> Renomear
+              </button>
+            </>
+          )}
+        </div>
         {formErr && <div className="col-span-2 text-[11px] text-red-400">{formErr}</div>}
       </div>
 
@@ -504,18 +663,27 @@ export function CoverageTab({
             >
               <Crosshair className="h-3 w-3" /> Inspecionar ponto
             </button>
-            <a
-              href={`/api/coverages/${activeCoverage.id}/overlay.png?show_weak=${showWeak}&show_strong=${showStrong}`}
-              download={`cobertura_${activeCoverage.id}.png`}
-              className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-1 text-[11px] text-slate-100 hover:bg-slate-700"
+            <button
+              type="button"
+              disabled={exporting !== null}
+              onClick={() => void handleExportPngWithMap(activeCoverage)}
+              className="inline-flex items-center gap-1 rounded bg-sky-700 px-2 py-1 text-[11px] font-medium text-white hover:bg-sky-600 disabled:opacity-40"
             >
-              <Download className="h-3 w-3" /> PNG
-            </a>
+              <Download className="h-3 w-3" /> {exporting === "png" ? "PNG..." : "Baixar PNG (com mapa)"}
+            </button>
+            <button
+              type="button"
+              disabled={exporting !== null}
+              onClick={() => void handleExportPdf(activeCoverage)}
+              className="inline-flex items-center gap-1 rounded bg-emerald-800 px-2 py-1 text-[11px] font-medium text-white hover:bg-emerald-700 disabled:opacity-40"
+            >
+              <FileText className="h-3 w-3" /> {exporting === "pdf" ? "PDF..." : "Baixar PDF"}
+            </button>
             <a
               href={`/api/coverages/${activeCoverage.id}/export.kmz`}
               className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-1 text-[11px] text-slate-100 hover:bg-slate-700"
             >
-              <Download className="h-3 w-3" /> KMZ
+              <Download className="h-3 w-3" /> Baixar KMZ
             </a>
             <button
               type="button"
@@ -577,18 +745,33 @@ export function CoverageTab({
                   {c.freq_mhz} MHz • {c.max_range_km} km • {c.total_area_km2.toFixed(1)} km²
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={async (e) => {
-                  e.stopPropagation();
-                  await api.deleteCoverage(c.id);
-                  if (activeCoverage?.id === c.id) onSelectCoverage(null);
-                  await onRefreshCoverages();
-                }}
-                className="rounded p-1 text-slate-400 hover:text-red-400"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
+              <div className="flex items-center gap-0.5">
+                <button
+                  type="button"
+                  title="Editar cobertura"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleStartEditCoverage(c);
+                  }}
+                  className="rounded p-1 text-slate-400 hover:text-sky-400"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  title="Excluir cobertura"
+                  onClick={async (e) => {
+                    e.stopPropagation();
+                    await api.deleteCoverage(c.id);
+                    if (editingCoverageId === c.id) handleCancelEditCoverage();
+                    if (activeCoverage?.id === c.id) onSelectCoverage(null);
+                    await onRefreshCoverages();
+                  }}
+                  className="rounded p-1 text-slate-400 hover:text-red-400"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
           ))}
         </div>

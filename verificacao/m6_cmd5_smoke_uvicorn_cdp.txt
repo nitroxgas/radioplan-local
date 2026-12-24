@@ -1,0 +1,51 @@
+SEED_OK: { s1: 1, s2: 2, link: 1, cov1: 1, cov2: 2, comb: 1 }
+PDF_OK: {
+  file: 'cov.pdf',
+  bytes: 45913,
+  tokens: [ 'Cobertura', 'km²', 'Frequência' ]
+}
+PDF_OK: {
+  file: 'comb.pdf',
+  bytes: 57298,
+  tokens: [ 'Combinação', 'Sobreposição', 'km²' ]
+}
+PDF_OK: {
+  file: 'link.pdf',
+  bytes: 32232,
+  tokens: [ 'Enlace', 'Margem de Desvanecimento', 'Fresnel' ]
+}
+CDP_OK: {
+  editLinkState: {
+    hasBadge: true,
+    hasUpdateBtn: true,
+    hasCopyBtn: true,
+    hasPdfBtn: true,
+    hasMargem: true
+  },
+  resOptionsCount: 16,
+  covEditState: {
+    hasBadge: true,
+    hasRecalc: true,
+    hasCopy: true,
+    hasRename: true,
+    hasPngMap: true,
+    hasPdf: true,
+    hasKmz: true
+  },
+  pngCheck: {
+    download: 'cobertura_2_mapa.png',
+    isPngDataUrl: true,
+    length: 1226398
+  },
+  combEditState: {
+    hasBadge: true,
+    hasUpdate: true,
+    hasNew: true,
+    hasPngMap: true,
+    hasPdf: true
+  },
+  consoleErrors: 0,
+  pageErrors: 0,
+  apiErrors: 0
+}
+MARCO6_SMOKE_ALL_PASS

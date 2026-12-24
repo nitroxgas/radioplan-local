@@ -33,6 +33,12 @@ from .coverage_combine import (
 from .csv_io import CsvFormat, decode_csv_bytes, export_sites_csv, parse_sites_csv
 from .db import DEFAULT_COVERAGES_DIR, DEFAULT_DB_PATH, Database
 from .dem import DEFAULT_CACHE_DIR, DemClient, DemError
+from .pdf_export import (
+    build_combined_coverage_pdf,
+    build_coverage_pdf,
+    build_link_pdf,
+    decode_and_validate_map_image,
+)
 from .rf import CustomAntPattern, ItmPropagationEngine, LinkParams, Site, make_antenna, uv_to_dbm
 
 
@@ -158,7 +164,8 @@ class CoverageJobIn(BaseModel):
     v_beamwidth_deg: float | None = Field(default=None, gt=0, le=360)
     front_to_back_db: float | None = Field(default=None, ge=0, le=60)
     max_range_km: float = Field(default=25.0, gt=0, le=300.0)
-    resolution: Literal["rapida", "media", "alta"] = "rapida"
+    resolution: Literal["rapida", "media", "alta", "ultra", "maxima"] = "rapida"
+    replace_coverage_id: int | None = None
     profile_step_m: float = Field(default=60.0, gt=0)
     weak_color: str = "#ffff00"
     strong_color: str = "#00ff00"
@@ -242,6 +249,26 @@ class AntennaPatchIn(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     description: str | None = None
     nominal_gain_dbi: float | None = None
+
+
+class CoveragePatchIn(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = None
+
+
+class CombinedPatchIn(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    mode: Literal["best_signal", "overlap"] | None = None
+
+
+class PdfMapIn(BaseModel):
+    map_image_base64: str | None = None
+    mode: Literal["best_signal", "overlap"] | None = None
+
+
+class LinkPdfIn(LinkCalcIn):
+    name: str = "Enlace Ponto-a-Ponto"
+    map_image_base64: str | None = None
 
 
 class CoverageCombineIn(BaseModel):
@@ -506,9 +533,7 @@ def create_app(
             ant = db.get_antenna(antenna_id)
             if not ant:
                 raise HTTPException(status_code=404, detail=f"{side_label}_antenna_id={antenna_id} não encontrado")
-            if auto_align and not has_explicit_tilt:
-                # Apontamento automático completo no boresight (0 dB de atenuação — A4)
-                return None
+            # NB4: auto_align=True alinha azimute horizontal no enlace mas mantém avaliação do plano vertical!
             return CustomAntPattern(
                 azimuth_deg=link_az_deg if auto_align else manual_az_deg,
                 tilt_deg=eff_tilt,
@@ -516,8 +541,6 @@ def create_app(
                 v_atten_db=tuple(float(x) for x in ant["v_atten_db"]) if ant["v_atten_db"] is not None else None,
             )
         if antenna_type:
-            if auto_align and not has_explicit_tilt:
-                return None
             return make_antenna(
                 antenna_type,
                 azimuth_deg=link_az_deg if auto_align else manual_az_deg,
@@ -615,6 +638,31 @@ def create_app(
             "result": summary,
         })
 
+    @app.post("/api/links/export.pdf")
+    def export_link_pdf_ad_hoc(body: LinkPdfIn) -> Response:
+        try:
+            map_img = decode_and_validate_map_image(body.map_image_base64)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        result, meta = _run_link(body)
+        tx_ant_name = db.get_antenna(body.tx_antenna_id)["name"] if body.tx_antenna_id and db.get_antenna(body.tx_antenna_id) else None
+        rx_ant_name = db.get_antenna(body.rx_antenna_id)["name"] if body.rx_antenna_id and db.get_antenna(body.rx_antenna_id) else None
+        pdf_bytes = build_link_pdf(
+            name=body.name or "Enlace Ponto-a-Ponto",
+            meta=meta,
+            params=body.model_dump(),
+            result=result,
+            profile=result.get("profile"),
+            tx_antenna_name=tx_ant_name,
+            rx_antenna_name=rx_ant_name,
+            map_img=map_img,
+        )
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={"Content-Disposition": 'attachment; filename="enlace.pdf"'},
+        )
+
     @app.get("/api/links/{link_id}")
     def get_link(link_id: int) -> dict[str, Any]:
         link = db.get_link(link_id)
@@ -633,6 +681,8 @@ def create_app(
             "description": body.description,
             "tx_site_id": body.tx_site_id,
             "rx_site_id": body.rx_site_id,
+            "tx_antenna_id": body.tx_antenna_id,
+            "rx_antenna_id": body.rx_antenna_id,
             "tx_name": meta["tx_name"],
             "tx_lat": meta["tx_lat"],
             "tx_lon": meta["tx_lon"],
@@ -654,6 +704,57 @@ def create_app(
             raise HTTPException(status_code=404, detail="enlace não encontrado")
         return {"deleted": True, "id": link_id}
 
+    def _export_saved_link_pdf(link_id: int, map_image_base64: str | None = None) -> Response:
+        link = db.get_link(link_id)
+        if not link:
+            raise HTTPException(status_code=404, detail="enlace não encontrado")
+        try:
+            map_img = decode_and_validate_map_image(map_image_base64)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        params = dict(link.get("params") or {})
+        meta = {
+            "tx_lat": link["tx_lat"], "tx_lon": link["tx_lon"], "tx_name": link["tx_name"],
+            "rx_lat": link["rx_lat"], "rx_lon": link["rx_lon"], "rx_name": link["rx_name"],
+        }
+        result = dict(link.get("result") or {})
+        profile: list[dict[str, Any]] | None = None
+        try:
+            calc_in = LinkCalcIn(**{**params, "tx_lat": link["tx_lat"], "tx_lon": link["tx_lon"], "rx_lat": link["rx_lat"], "rx_lon": link["rx_lon"]})
+            recalc, _ = _run_link(calc_in)
+            result = recalc
+            profile = recalc.get("profile")
+        except Exception:
+            # Degradação graciosa se offline sem tile DEM (nunca 500 — P2)
+            profile = None
+        tx_aid = link.get("tx_antenna_id") or params.get("tx_antenna_id")
+        rx_aid = link.get("rx_antenna_id") or params.get("rx_antenna_id")
+        tx_ant_name = db.get_antenna(int(tx_aid))["name"] if tx_aid and db.get_antenna(int(tx_aid)) else None
+        rx_ant_name = db.get_antenna(int(rx_aid))["name"] if rx_aid and db.get_antenna(int(rx_aid)) else None
+        pdf_bytes = build_link_pdf(
+            name=link["name"],
+            meta=meta,
+            params=params,
+            result=result,
+            profile=profile,
+            tx_antenna_name=tx_ant_name,
+            rx_antenna_name=rx_ant_name,
+            map_img=map_img,
+        )
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="enlace_{link_id}.pdf"'},
+        )
+
+    @app.get("/api/links/{link_id}/export.pdf")
+    def get_saved_link_pdf(link_id: int) -> Response:
+        return _export_saved_link_pdf(link_id, None)
+
+    @app.post("/api/links/{link_id}/export.pdf")
+    def post_saved_link_pdf(link_id: int, body: PdfMapIn | None = None) -> Response:
+        return _export_saved_link_pdf(link_id, body.map_image_base64 if body else None)
+
     # ------------------------------------------------------------ Coverages & Jobs
     @app.post("/api/coverages/jobs", status_code=202)
     def create_coverage_job(body: CoverageJobIn) -> dict[str, Any]:
@@ -674,6 +775,9 @@ def create_app(
         req_dict["site_name"] = site_name
         if body.tilt_deg is not None:
             req_dict["antenna_tilt_deg"] = float(body.tilt_deg)
+        if body.replace_coverage_id is not None:
+            if not db.get_coverage(body.replace_coverage_id):
+                raise HTTPException(status_code=404, detail=f"replace_coverage_id={body.replace_coverage_id} não encontrado")
         if body.antenna_id is not None:
             ant = db.get_antenna(body.antenna_id)
             if not ant:
@@ -891,6 +995,134 @@ def create_app(
             },
         )
 
+    @app.patch("/api/coverages/combined/{combined_id}")
+    def patch_combined_coverage(combined_id: int, body: CombinedPatchIn) -> dict[str, Any]:
+        updated = db.patch_combined_coverage(combined_id, name=body.name, mode=body.mode)
+        if not updated:
+            raise HTTPException(status_code=404, detail="cobertura combinada não encontrada")
+        return updated
+
+    @app.put("/api/coverages/combined/{combined_id}")
+    def put_combined_coverage(combined_id: int, body: CoverageCombineIn) -> dict[str, Any]:
+        existing = db.get_combined_coverage(combined_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="cobertura combinada não encontrada")
+        seen: set[int] = set()
+        unique_ids: list[int] = []
+        for cid in body.coverage_ids:
+            if cid in seen:
+                raise HTTPException(status_code=422, detail=f"cobertura duplicada na seleção (id={cid})")
+            seen.add(cid)
+            unique_ids.append(cid)
+        if len(unique_ids) < 2 or len(unique_ids) > MAX_COMBINED_SOURCES:
+            raise HTTPException(status_code=422, detail=f"selecione entre 2 e {MAX_COMBINED_SOURCES} coberturas distintas")
+
+        sources: list[dict[str, Any]] = []
+        snapshot: list[dict[str, Any]] = []
+        for cid in unique_ids:
+            cov = db.get_coverage(cid)
+            if not cov:
+                raise HTTPException(status_code=404, detail=f"cobertura id={cid} não encontrada")
+            grid_path = db.resolve_coverage_file(cov["grid_relpath"])
+            if not grid_path.is_file():
+                raise HTTPException(status_code=422, detail=f"grid.npz ausente para cobertura id={cid}")
+            snap_item = {
+                "id": cov["id"], "name": cov["name"], "site_name": cov["site_name"],
+                "lat": cov["lat"], "lon": cov["lon"], "freq_mhz": cov["freq_mhz"],
+                "max_range_km": cov["max_range_km"], "total_area_km2": cov["total_area_km2"],
+            }
+            snapshot.append(snap_item)
+            sources.append({**snap_item, "grid_path": grid_path})
+        try:
+            res = combine_coverage_grids(sources)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        folder_name = uuid.uuid4().hex[:12]
+        db.combined_dir.mkdir(parents=True, exist_ok=True)
+        tmp_dir = db.combined_dir / f".tmp_{folder_name}"
+        final_dir = db.combined_dir / folder_name
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            np.savez_compressed(
+                str(tmp_dir / "combined_grid.npz"),
+                combined_class=res["combined_class"],
+                overlap_count=res["overlap_count"],
+                best_rx_dbm=res["best_rx_dbm"],
+                north=np.float64(res["bounds"]["north"]),
+                south=np.float64(res["bounds"]["south"]),
+                east=np.float64(res["bounds"]["east"]),
+                west=np.float64(res["bounds"]["west"]),
+            )
+            os.replace(tmp_dir, final_dir)
+        except BaseException:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            raise
+
+        comb_name = (body.name or "").strip() or existing["name"]
+        replaced = db.replace_combined_coverage(combined_id, {
+            "name": comb_name, "mode": body.mode, "coverage_ids": unique_ids, "sources": snapshot,
+            "north": res["bounds"]["north"], "south": res["bounds"]["south"],
+            "east": res["bounds"]["east"], "west": res["bounds"]["west"],
+            "area_weak_km2": res["area_weak_km2"], "area_strong_km2": res["area_strong_km2"],
+            "area_total_km2": res["area_total_km2"], "area_overlap_2plus_km2": res["area_overlap_2plus_km2"],
+            "individual_max_total_km2": res["individual_max_total_km2"], "gain_km2": res["gain_km2"],
+            "warnings": res["warnings"], "weak_color": body.weak_color,
+            "strong_color": body.strong_color, "opacity": body.opacity,
+            "grid_relpath": f"{folder_name}/combined_grid.npz",
+        })
+        if replaced is None:
+            shutil.rmtree(final_dir, ignore_errors=True)
+            raise HTTPException(status_code=404, detail="cobertura combinada não encontrada")
+        updated, old_grid_rel = replaced
+        if old_grid_rel:
+            base = db.combined_dir.resolve()
+            old_folder = (base / Path(old_grid_rel).parent).resolve()
+            if old_folder != base and old_folder != final_dir.resolve() and old_folder.is_relative_to(base):
+                shutil.rmtree(old_folder, ignore_errors=True)
+        return updated
+
+    def _export_combined_pdf(
+        combined_id: int,
+        mode: Literal["best_signal", "overlap"] | None,
+        map_image_base64: str | None,
+    ) -> Response:
+        comb, grid_path = _safe_combined_grid(combined_id)
+        try:
+            map_img = decode_and_validate_map_image(map_image_base64)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        eff_mode = mode or comb.get("mode", "best_signal")
+        png_bytes = render_combined_overlay_from_npz(
+            grid_path=grid_path,
+            mode=eff_mode,
+            weak_color=comb.get("weak_color", "#ffff00"),
+            strong_color=comb.get("strong_color", "#00ff00"),
+            opacity=float(comb.get("opacity", 0.55)),
+        )
+        pdf_bytes = build_combined_coverage_pdf(comb, eff_mode, png_bytes, map_img=map_img)
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="combinacao_{combined_id}_{eff_mode}.pdf"'},
+        )
+
+    @app.get("/api/coverages/combined/{combined_id}/export.pdf")
+    def get_combined_pdf(
+        combined_id: int,
+        mode: Literal["best_signal", "overlap"] | None = Query(default=None),
+    ) -> Response:
+        return _export_combined_pdf(combined_id, mode, None)
+
+    @app.post("/api/coverages/combined/{combined_id}/export.pdf")
+    def post_combined_pdf(
+        combined_id: int,
+        body: PdfMapIn | None = None,
+        mode: Literal["best_signal", "overlap"] | None = Query(default=None),
+    ) -> Response:
+        eff_mode = mode or (body.mode if body else None)
+        return _export_combined_pdf(combined_id, eff_mode, body.map_image_base64 if body else None)
+
     @app.get("/api/coverages/{coverage_id}")
     def get_coverage(coverage_id: int) -> dict[str, Any]:
         cov = db.get_coverage(coverage_id)
@@ -948,6 +1180,50 @@ def create_app(
             media_type="application/vnd.google-earth.kmz",
             filename=f"cobertura_{coverage_id}.kmz",
         )
+
+    @app.patch("/api/coverages/{coverage_id}")
+    def patch_coverage(coverage_id: int, body: CoveragePatchIn) -> dict[str, Any]:
+        updated = db.patch_coverage(coverage_id, name=body.name, description=body.description)
+        if not updated:
+            raise HTTPException(status_code=404, detail="cobertura não encontrada")
+        return updated
+
+    def _export_coverage_pdf(coverage_id: int, map_image_base64: str | None) -> Response:
+        cov = db.get_coverage(coverage_id)
+        if not cov:
+            raise HTTPException(status_code=404, detail="cobertura não encontrada")
+        try:
+            map_img = decode_and_validate_map_image(map_image_base64)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        p = _safe_coverage_file(coverage_id, "overlay_relpath")
+        overlay_bytes = p.read_bytes()
+        coords_info = None
+        try:
+            coords_info = parse_coordinate(f"{cov['lat']}, {cov['lon']}")
+        except Exception:
+            coords_info = None
+        ant_name = None
+        if cov.get("antenna_id"):
+            ant_row = db.get_antenna(int(cov["antenna_id"]))
+            if ant_row:
+                ant_name = ant_row["name"]
+        pdf_bytes = build_coverage_pdf(
+            cov, overlay_bytes, map_img=map_img, coords_info=coords_info, antenna_name=ant_name
+        )
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="cobertura_{coverage_id}.pdf"'},
+        )
+
+    @app.get("/api/coverages/{coverage_id}/export.pdf")
+    def get_coverage_pdf(coverage_id: int) -> Response:
+        return _export_coverage_pdf(coverage_id, None)
+
+    @app.post("/api/coverages/{coverage_id}/export.pdf")
+    def post_coverage_pdf(coverage_id: int, body: PdfMapIn | None = None) -> Response:
+        return _export_coverage_pdf(coverage_id, body.map_image_base64 if body else None)
 
     @app.get("/api/coverages/{coverage_id}/sample")
     def get_coverage_sample(

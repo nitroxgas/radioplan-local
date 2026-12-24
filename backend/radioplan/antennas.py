@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import re
 from pathlib import Path
 from typing import Any
 
@@ -169,7 +170,7 @@ def parse_ant_bytes(raw: bytes, filename: str = "antena.ant") -> dict[str, Any]:
     hpbw_v_deg = _compute_hpbw_vertical(v_atten) if v_atten is not None else None
     max_atten_db = round(max(max(h_atten), max(v_atten) if v_atten else 0.0), 4)
 
-    safe_filename = Path(filename or "antena.ant").name or "antena.ant"
+    safe_filename = re.split(r"[/\\]", (filename or "antena.ant").strip())[-1] or "antena.ant"
 
     return {
         "source_format": source_format,

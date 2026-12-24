@@ -237,7 +237,10 @@ def test_a4_a5_integracao_rf_cobertura_spawn_safe_e_enlace_desalinhamento_downti
             "tx_antenna_id": aid,
         }
         r_auto = client.post("/api/links/calculate", json={**base_req, "tx_auto_align": True}).json()["result"]
-        assert r_auto["tx_antenna_atten_db"] == pytest.approx(0.0, abs=1e-3)
+        r_manual_0 = client.post("/api/links/calculate", json={**base_req, "tx_auto_align": False, "tx_antenna_azimuth_deg": 0.0}).json()["result"]
+        # NB4 (Marco 6): auto_align alinha azimute horizontal mas mantém avaliação vertical (curvatura k=4/3 -> ~0.015°)
+        assert abs(r_auto["tx_antenna_atten_db"] - r_manual_0["tx_antenna_atten_db"]) < 1e-6
+        assert r_auto["tx_antenna_atten_db"] == pytest.approx(0.015, abs=0.05)
 
         r_90 = client.post("/api/links/calculate", json={**base_req, "tx_auto_align": False, "tx_antenna_azimuth_deg": 90.0}).json()["result"]
         assert r_90["tx_antenna_atten_db"] == pytest.approx(12.0, abs=0.2)

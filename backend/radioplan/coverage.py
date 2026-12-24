@@ -38,6 +38,16 @@ RESOLUTION_PRESETS: dict[str, tuple[int, int]] = {
     "rapida": (180, 60),
     "media": (360, 120),
     "alta": (360, 180),
+    "ultra": (720, 240),
+    "maxima": (1080, 320),
+}
+
+RESOLUTION_RASTER_SIZE: dict[str, int] = {
+    "rapida": 480,
+    "media": 720,
+    "alta": 960,
+    "ultra": 1440,
+    "maxima": 1920,
 }
 
 FIELD_STRENGTH_CONST = 77.2156649  # E[dBuV/m] = EIRP[dBm] - L[dB] + 20*log10(f[MHz]) + 77.2157
@@ -529,7 +539,7 @@ class JobManager:
 
             r_values_m = [max_range_m * (i + 1) / n_r for i in range(n_r)]
             az_step_deg = 360.0 / n_az
-            batch_size = max(5, min(15, n_az // max(self.max_workers * 2, 1)))
+            batch_size = 12 if n_az >= 360 else max(5, min(12, n_az // max(self.max_workers * 2, 1)))
             batches = [list(range(i, min(i + batch_size, n_az))) for i in range(0, n_az, batch_size)]
 
             polar_rx = np.full((n_az, n_r), np.nan, dtype=np.float64)
@@ -588,7 +598,8 @@ class JobManager:
                 return
 
             self._set_progress(job, 88, "projetando raster e gerando PNG/KMZ")
-            rx_grid, e_grid, bounds = project_polar_to_raster(polar_rx, polar_e, lat0, lon0, max_range_m)
+            raster_sz = RESOLUTION_RASTER_SIZE.get(res_name, 720)
+            rx_grid, e_grid, bounds = project_polar_to_raster(polar_rx, polar_e, lat0, lon0, max_range_m, raster_size=raster_sz)
             weak_km2, strong_km2, total_km2 = compute_areas_km2(rx_grid, bounds, weak_thr, strong_thr)
 
             tmp_dir.mkdir(parents=True, exist_ok=True)
@@ -642,7 +653,7 @@ class JobManager:
             final_dir = self.db.coverages_dir / folder_name
             os.replace(tmp_dir, final_dir)
 
-            cov = self.db.create_coverage({
+            cov_payload = {
                 "name": req["name"],
                 "description": req.get("description", ""),
                 "site_id": req.get("site_id"),
@@ -658,7 +669,7 @@ class JobManager:
                 "strong_threshold_dbm": strong_thr,
                 "antenna_id": req.get("antenna_id"),
                 "tilt_deg": float(req.get("antenna_tilt_deg", 0.0)),
-                "params": {k: v for k, v in req.items() if k not in ("custom_h_atten", "custom_v_atten")},
+                "params": {k: v for k, v in req.items() if k not in ("custom_h_atten", "custom_v_atten", "replace_coverage_id")},
                 "north": bounds["north"],
                 "south": bounds["south"],
                 "east": bounds["east"],
@@ -669,7 +680,22 @@ class JobManager:
                 "overlay_relpath": f"{folder_name}/overlay.png",
                 "grid_relpath": f"{folder_name}/grid.npz",
                 "kmz_relpath": f"{folder_name}/export.kmz",
-            })
+            }
+            replace_id = req.get("replace_coverage_id")
+            if replace_id is not None:
+                replaced = self.db.replace_coverage(int(replace_id), cov_payload)
+                if replaced is None:
+                    shutil.rmtree(final_dir, ignore_errors=True)
+                    raise RuntimeError(f"cobertura id={replace_id} foi removida durante o recálculo")
+                cov, old_overlay_rel = replaced
+                # Remove pasta antiga SOMENTE após commit bem-sucedido (P1)
+                if old_overlay_rel:
+                    base = self.db.coverages_dir.resolve()
+                    old_folder = (base / Path(old_overlay_rel).parent).resolve()
+                    if old_folder != base and old_folder != final_dir.resolve() and old_folder.is_relative_to(base):
+                        shutil.rmtree(old_folder, ignore_errors=True)
+            else:
+                cov = self.db.create_coverage(cov_payload)
 
             with self._lock:
                 job.coverage_id = cov["id"]

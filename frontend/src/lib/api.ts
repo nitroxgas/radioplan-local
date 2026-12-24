@@ -14,6 +14,21 @@ import type {
   SiteRecord,
 } from "../types";
 
+async function reqBlob(url: string, init?: RequestInit): Promise<Blob> {
+  const res = await fetch(url, init);
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const data = await res.json();
+      if (data?.detail) detail = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail);
+    } catch {
+      // ignora
+    }
+    throw new Error(detail);
+  }
+  return res.blob();
+}
+
 async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
   if (!res.ok) {
@@ -204,6 +219,72 @@ export const api = {
 
   deleteCoverage: (id: number) =>
     reqJson<{ deleted: boolean }>(`/api/coverages/${id}`, { method: "DELETE" }),
+
+  updateLink: (id: number, body: Record<string, unknown>) =>
+    reqJson<LinkRecord>(`/api/links/${id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  patchCoverage: (id: number, body: { name?: string; description?: string }) =>
+    reqJson<CoverageRecord>(`/api/coverages/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  updateCombinedCoverage: (
+    id: number,
+    body: {
+      coverage_ids: number[];
+      name?: string;
+      mode?: CombinedCoverageMode;
+      weak_color?: string;
+      strong_color?: string;
+      opacity?: number;
+    }
+  ) =>
+    reqJson<CombinedCoverageRecord>(`/api/coverages/combined/${id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  patchCombinedCoverage: (id: number, body: { name?: string; mode?: CombinedCoverageMode }) =>
+    reqJson<CombinedCoverageRecord>(`/api/coverages/combined/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  exportCoveragePdf: (id: number, mapImageBase64?: string | null) =>
+    reqBlob(`/api/coverages/${id}/export.pdf`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ map_image_base64: mapImageBase64 || null }),
+    }),
+
+  exportCombinedPdf: (id: number, mode: CombinedCoverageMode, mapImageBase64?: string | null) =>
+    reqBlob(`/api/coverages/combined/${id}/export.pdf?mode=${mode}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode, map_image_base64: mapImageBase64 || null }),
+    }),
+
+  exportLinkPdf: (body: Record<string, unknown>) =>
+    reqBlob("/api/links/export.pdf", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  exportSavedLinkPdf: (id: number, mapImageBase64?: string | null) =>
+    reqBlob(`/api/links/${id}/export.pdf`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ map_image_base64: mapImageBase64 || null }),
+    }),
 
   sampleCoverage: (id: number, lat: number, lon: number) =>
     reqJson<CoverageSample>(`/api/coverages/${id}/sample?lat=${lat}&lon=${lon}`),

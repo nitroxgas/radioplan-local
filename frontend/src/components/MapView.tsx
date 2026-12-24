@@ -8,6 +8,7 @@ export interface MapViewHandle {
   flyTo: (lat: number, lon: number, zoom?: number) => void;
   fitBounds: (bounds: { north: number; south: number; east: number; west: number }) => void;
   captureSnapshot: () => string | null;
+  getMap: () => maplibregl.Map | null;
 }
 
 interface ActiveLinkLine {
@@ -125,6 +126,7 @@ export const MapView = forwardRef<MapViewHandle, MapViewProps>(function MapView(
         { padding: 48, duration: 700 }
       );
     },
+    getMap: () => mapRef.current,
     captureSnapshot: () => {
       try {
         return mapRef.current?.getCanvas().toDataURL("image/png") ?? null;

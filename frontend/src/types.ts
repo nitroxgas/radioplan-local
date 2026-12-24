@@ -110,7 +110,9 @@ export interface CoverageRecord {
   antenna_height_m: number;
   mobile_height_m: number;
   freq_mhz: number;
-  resolution: "rapida" | "media" | "alta";
+  resolution: "rapida" | "media" | "alta" | "ultra" | "maxima";
+  antenna_id?: number | null;
+  tilt_deg?: number;
   max_range_km: number;
   weak_threshold_dbm: number;
   strong_threshold_dbm: number;

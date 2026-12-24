@@ -576,8 +576,8 @@ class Database:
                 INSERT INTO links (
                     name, description, tx_site_id, rx_site_id, tx_name, tx_lat, tx_lon,
                     tx_antenna_height_m, rx_name, rx_lat, rx_lon, rx_antenna_height_m,
-                    freq_mhz, params_json, result_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    freq_mhz, params_json, result_json, tx_antenna_id, rx_antenna_id, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     data["name"].strip(),
@@ -595,6 +595,8 @@ class Database:
                     float(data["freq_mhz"]),
                     json.dumps(data["params"], ensure_ascii=False),
                     json.dumps(data["result"], ensure_ascii=False),
+                    data.get("tx_antenna_id"),
+                    data.get("rx_antenna_id"),
                     now,
                     now,
                 ),
@@ -616,7 +618,7 @@ class Database:
                     name=?, description=?, tx_site_id=?, rx_site_id=?, tx_name=?,
                     tx_lat=?, tx_lon=?, tx_antenna_height_m=?, rx_name=?, rx_lat=?,
                     rx_lon=?, rx_antenna_height_m=?, freq_mhz=?, params_json=?,
-                    result_json=?, updated_at=?
+                    result_json=?, tx_antenna_id=?, rx_antenna_id=?, updated_at=?
                 WHERE id=?
                 """,
                 (
@@ -635,6 +637,8 @@ class Database:
                     float(data.get("freq_mhz", existing["freq_mhz"])),
                     json.dumps(data.get("params", existing["params"]), ensure_ascii=False),
                     json.dumps(data.get("result", existing["result"]), ensure_ascii=False),
+                    data.get("tx_antenna_id", existing.get("tx_antenna_id")),
+                    data.get("rx_antenna_id", existing.get("rx_antenna_id")),
                     now,
                     link_id,
                 ),
@@ -750,6 +754,84 @@ class Database:
             raise ValueError("caminho fora da pasta de coberturas")
         return candidate
 
+    def patch_coverage(self, coverage_id: int, name: str | None = None, description: str | None = None) -> dict[str, Any] | None:
+        existing = self.get_coverage(coverage_id)
+        if not existing:
+            return None
+        new_name = name.strip() if name is not None else existing["name"]
+        new_desc = description.strip() if description is not None else existing["description"]
+        now = _now_iso()
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE coverages SET name = ?, description = ?, updated_at = ? WHERE id = ?",
+                (new_name, new_desc, now, coverage_id),
+            )
+            conn.commit()
+            if cur.rowcount <= 0:
+                return None
+            row = conn.execute("SELECT * FROM coverages WHERE id = ?", (coverage_id,)).fetchone()
+        return self._row_to_coverage(row) if row else None
+
+    def replace_coverage(self, coverage_id: int, data: dict[str, Any]) -> tuple[dict[str, Any], str] | None:
+        """Atualiza cobertura in-place preservando id e created_at; retorna (updated, old_overlay_relpath) (P1)."""
+        existing = self.get_coverage(coverage_id)
+        if not existing:
+            return None
+        old_overlay_rel = existing["overlay_relpath"]
+        now = _now_iso()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE coverages SET
+                    name = ?, description = ?, site_id = ?, site_name = ?,
+                    lat = ?, lon = ?, antenna_height_m = ?, mobile_height_m = ?,
+                    freq_mhz = ?, resolution = ?, max_range_km = ?,
+                    weak_threshold_dbm = ?, strong_threshold_dbm = ?, params_json = ?,
+                    north = ?, south = ?, east = ?, west = ?,
+                    weak_area_km2 = ?, strong_area_km2 = ?, total_area_km2 = ?,
+                    overlay_relpath = ?, grid_relpath = ?, kmz_relpath = ?,
+                    antenna_id = ?, tilt_deg = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    data["name"].strip(),
+                    (data.get("description") or "").strip(),
+                    data.get("site_id"),
+                    (data.get("site_name") or "").strip(),
+                    float(data["lat"]),
+                    float(data["lon"]),
+                    float(data.get("antenna_height_m", 12.0)),
+                    float(data.get("mobile_height_m", 3.0)),
+                    float(data["freq_mhz"]),
+                    str(data["resolution"]),
+                    float(data["max_range_km"]),
+                    float(data["weak_threshold_dbm"]),
+                    float(data["strong_threshold_dbm"]),
+                    json.dumps(data["params"], ensure_ascii=False),
+                    float(data["north"]),
+                    float(data["south"]),
+                    float(data["east"]),
+                    float(data["west"]),
+                    float(data["weak_area_km2"]),
+                    float(data["strong_area_km2"]),
+                    float(data["total_area_km2"]),
+                    str(data["overlay_relpath"]),
+                    str(data["grid_relpath"]),
+                    str(data["kmz_relpath"]),
+                    data.get("antenna_id"),
+                    float(data.get("tilt_deg", 0.0)),
+                    now,
+                    coverage_id,
+                ),
+            )
+            conn.commit()
+            if cur.rowcount <= 0:
+                return None
+            row = conn.execute("SELECT * FROM coverages WHERE id = ?", (coverage_id,)).fetchone()
+        if not row:
+            return None
+        return self._row_to_coverage(row), old_overlay_rel
+
     def delete_coverage(self, coverage_id: int) -> bool:
         cov = self.get_coverage(coverage_id)
         if not cov:
@@ -841,6 +923,77 @@ class Database:
         if not candidate.is_relative_to(base):
             raise ValueError("caminho fora da pasta de coberturas combinadas")
         return candidate
+
+    def patch_combined_coverage(
+        self,
+        combined_id: int,
+        name: str | None = None,
+        mode: str | None = None,
+    ) -> dict[str, Any] | None:
+        existing = self.get_combined_coverage(combined_id)
+        if not existing:
+            return None
+        new_name = name.strip() if name is not None else existing["name"]
+        new_mode = mode if mode is not None else existing["mode"]
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE combined_coverages SET name = ?, mode = ? WHERE id = ?",
+                (new_name, new_mode, combined_id),
+            )
+            conn.commit()
+            if cur.rowcount <= 0:
+                return None
+            row = conn.execute("SELECT * FROM combined_coverages WHERE id = ?", (combined_id,)).fetchone()
+        return self._row_to_combined(row) if row else None
+
+    def replace_combined_coverage(self, combined_id: int, data: dict[str, Any]) -> tuple[dict[str, Any], str] | None:
+        """Atualiza combinação in-place preservando id e created_at; retorna (updated, old_grid_relpath) (P1)."""
+        existing = self.get_combined_coverage(combined_id)
+        if not existing:
+            return None
+        old_grid_rel = existing["grid_relpath"]
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE combined_coverages SET
+                    name = ?, mode = ?, coverage_ids_json = ?, sources_snapshot_json = ?,
+                    north = ?, south = ?, east = ?, west = ?,
+                    area_weak_km2 = ?, area_strong_km2 = ?, area_total_km2 = ?,
+                    area_overlap_2plus_km2 = ?, individual_max_total_km2 = ?, gain_km2 = ?,
+                    warnings_json = ?, weak_color = ?, strong_color = ?, opacity = ?,
+                    grid_relpath = ?
+                WHERE id = ?
+                """,
+                (
+                    data["name"].strip(),
+                    str(data.get("mode", existing["mode"])),
+                    json.dumps(data["coverage_ids"], ensure_ascii=False),
+                    json.dumps(data["sources"], ensure_ascii=False),
+                    float(data["north"]),
+                    float(data["south"]),
+                    float(data["east"]),
+                    float(data["west"]),
+                    float(data["area_weak_km2"]),
+                    float(data["area_strong_km2"]),
+                    float(data["area_total_km2"]),
+                    float(data["area_overlap_2plus_km2"]),
+                    float(data["individual_max_total_km2"]),
+                    float(data["gain_km2"]),
+                    json.dumps(data.get("warnings", []), ensure_ascii=False),
+                    str(data.get("weak_color", existing["weak_color"])),
+                    str(data.get("strong_color", existing["strong_color"])),
+                    float(data.get("opacity", existing["opacity"])),
+                    str(data["grid_relpath"]),
+                    combined_id,
+                ),
+            )
+            conn.commit()
+            if cur.rowcount <= 0:
+                return None
+            row = conn.execute("SELECT * FROM combined_coverages WHERE id = ?", (combined_id,)).fetchone()
+        if not row:
+            return None
+        return self._row_to_combined(row), old_grid_rel
 
     def delete_combined_coverage(self, combined_id: int) -> bool:
         comb = self.get_combined_coverage(combined_id)

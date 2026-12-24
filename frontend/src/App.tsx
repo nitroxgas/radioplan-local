@@ -384,6 +384,7 @@ export function App() {
                   onRefreshPresets={refreshPresets}
                   onActiveLinkChange={setActiveLinkLine}
                   onHoverProfilePoint={setHoverProfilePoint}
+                  getMap={() => mapRef.current?.getMap() ?? null}
                 />
               )}
               {activeTab === "coverage" && (
@@ -413,6 +414,7 @@ export function App() {
                     setOverlayVersion((v) => v + 1);
                     if (cov) mapRef.current?.flyTo(cov.lat, cov.lon, 11);
                   }}
+                  getMap={() => mapRef.current?.getMap() ?? null}
                   onSelectCombined={(comb) => {
                     setActiveCombined(comb);
                     if (comb) {
