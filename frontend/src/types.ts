@@ -77,6 +77,11 @@ export interface LinkResultData {
   rx_antenna_atten_db?: number;
   kwx: number;
   warnings: string[];
+  clutter_enabled?: boolean;
+  clutter_loss_db?: number;
+  clutter_tx_label?: string;
+  clutter_rx_label?: string;
+  clutter_source?: string;
   profile?: ProfilePoint[];
 }
 
@@ -240,4 +245,38 @@ export interface BuiltinAntennaRecord {
   front_to_back_db: number;
   max_atten_db: number;
   warnings: string[];
+}
+
+export interface PopulationResult {
+  population_strong: number;
+  population_weak: number;
+  population_total: number;
+  population_redundant?: number;
+  mode: string;
+  source: string;
+  year: number;
+  resolution_m: number;
+  countries: string[];
+  estimated_countries: string[];
+  from_cache: boolean;
+  computed_at: string;
+}
+
+export interface PopulationResponse {
+  calculated: boolean;
+  population: PopulationResult | null;
+}
+
+export interface RegionalCacheBucket {
+  files: number;
+  bytes: number;
+  regions: string[];
+  updated_at: string | null;
+  source: string;
+}
+
+export interface RegionalCacheStatus {
+  clutter: RegionalCacheBucket;
+  population: RegionalCacheBucket;
+  total_bytes: number;
 }

@@ -12,7 +12,7 @@ requires-python = ">=3.12"
 where = ["backend"]
 
 [tool.setuptools.package-data]
-radioplan = ["fonts/*.ttf", "static_app/*", "static_app/**/*"]
+radioplan = ["fonts/*.ttf", "data/*.json.gz", "static_app/*", "static_app/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

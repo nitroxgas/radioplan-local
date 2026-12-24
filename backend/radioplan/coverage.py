@@ -32,6 +32,12 @@ from PIL import Image
 
 from .coords import EARTH_RADIUS_M, destination_point
 from .dem import DEFAULT_CACHE_DIR, DemClient
+from .clutter import (
+    CLUTTER_SOURCE_LABEL,
+    DEFAULT_CLUTTER_CACHE_DIR,
+    ClutterClient,
+    clutter_terminal_loss_db,
+)
 from .rf import CustomAntPattern, ItmPropagationEngine, LinkParams, Site, dbm_to_uv, make_antenna
 
 RESOLUTION_PRESETS: dict[str, tuple[int, int]] = {
@@ -71,6 +77,7 @@ def _compute_radial_batch(args: tuple) -> tuple[list[int], np.ndarray, np.ndarra
     """Worker top-level (spawn-safe): calcula um lote de radiais polares."""
     (
         cache_dir_str,
+        clutter_cache_dir_str,
         offline,
         tx_lat,
         tx_lon,
@@ -124,13 +131,39 @@ def _compute_radial_batch(args: tuple) -> tuple[list[int], np.ndarray, np.ndarra
     rx_rows = np.full((n_batch, n_r), np.nan, dtype=np.float64)
     e_rows = np.full((n_batch, n_r), np.nan, dtype=np.float64)
 
+    clutter_on = bool(params_dict.get("clutter_enabled", False))
+    clutter_client = (
+        ClutterClient(Path(clutter_cache_dir_str), offline=True)
+        if clutter_on and clutter_cache_dir_str
+        else None
+    )
+    loss_tbl = (
+        {int(k): float(v) for k, v in params_dict["clutter_loss_table"].items()}
+        if params_dict.get("clutter_loss_table")
+        else None
+    )
+    href_tbl = (
+        {int(k): float(v) for k, v in params_dict["clutter_h_ref_table"].items()}
+        if params_dict.get("clutter_h_ref_table")
+        else None
+    )
+    tx_clutter_loss = 0.0
+    if clutter_client is not None:
+        tx_cls, _ = clutter_client.sample_class(tx_lat, tx_lon)
+        tx_clutter_loss = clutter_terminal_loss_db(tx_cls, tx_h_m, lp.freq_mhz, loss_tbl, href_tbl)
+
     for k, ia in enumerate(az_indices):
         az = ia * az_step_deg
         for ir, r_m in enumerate(r_values_m):
             lat, lon = destination_point(tx_lat, tx_lon, az, r_m)
             res = engine.compute_link(tx_site, Site(lat, lon, mobile_h_m), lp)
-            rx_rows[k, ir] = res.received_dbm
-            e_rows[k, ir] = field_strength_dbuvm(res.eirp_dbm, res.total_path_loss_db, res.freq_mhz)
+            extra_loss = 0.0
+            if clutter_client is not None:
+                rx_cls, _ = clutter_client.sample_class(lat, lon)
+                rx_clutter_loss = clutter_terminal_loss_db(rx_cls, mobile_h_m, lp.freq_mhz, loss_tbl, href_tbl)
+                extra_loss = tx_clutter_loss + rx_clutter_loss
+            rx_rows[k, ir] = res.received_dbm - extra_loss
+            e_rows[k, ir] = field_strength_dbuvm(res.eirp_dbm, res.total_path_loss_db + extra_loss, res.freq_mhz)
 
     return az_indices, rx_rows, e_rows
 
@@ -436,12 +469,14 @@ class JobManager:
         self,
         db,
         cache_dir: Path | str = DEFAULT_CACHE_DIR,
+        clutter_cache_dir: Path | str = DEFAULT_CLUTTER_CACHE_DIR,
         offline: bool = False,
         max_workers: int | None = None,
         batch_delay_s: float = 0.0,
     ):
         self.db = db
         self.cache_dir = Path(cache_dir)
+        self.clutter_cache_dir = Path(clutter_cache_dir)
         self.offline = bool(offline)
         self.max_workers = max_workers or max(1, min(os.cpu_count() or 1, 8))
         self.batch_delay_s = float(batch_delay_s)
@@ -537,6 +572,25 @@ class JobManager:
                     clat, clon = destination_point(lat0, lon0, az_check, max_range_m)
                     dem.elevation(clat, clon)
 
+            # Q1: prefetch de clutter uma única vez no processo pai (respeitando cancel_event)
+            clutter_warnings: list[str] = []
+            if req.get("clutter_enabled"):
+                self._set_progress(job, 2, "preparando cache regional de clutter")
+                b_pre = compute_bounds(lat0, lon0, max_range_m)
+                c_client = ClutterClient(self.clutter_cache_dir, offline=self.offline)
+                pf = c_client.prefetch_bbox(
+                    b_pre["south"], b_pre["west"], b_pre["north"], b_pre["east"],
+                    cancel_event=job.cancel_event,
+                )
+                if pf.get("cancelled"):
+                    with self._lock:
+                        job.status = "cancelled"
+                        job.message = "cancelado pelo usuário"
+                    return
+                clutter_warnings = list(pf.get("warnings") or [])
+                req["clutter_warnings"] = clutter_warnings
+                req["clutter_source"] = CLUTTER_SOURCE_LABEL
+
             r_values_m = [max_range_m * (i + 1) / n_r for i in range(n_r)]
             az_step_deg = 360.0 / n_az
             batch_size = 12 if n_az >= 360 else max(5, min(12, n_az // max(self.max_workers * 2, 1)))
@@ -552,6 +606,7 @@ class JobManager:
                     break
                 args = (
                     str(self.cache_dir),
+                    str(self.clutter_cache_dir),
                     self.offline,
                     lat0,
                     lon0,

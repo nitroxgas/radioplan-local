@@ -1,0 +1,18 @@
+{"status":"ok","version":"0.2.0","dem_cache":{"path":"/tmp/m7_smoke_bExjSq/dem_cache","tiles_tif":0,"tiles_ocean":0,"size_mb":0.0,"offline":false},"db":{"journal_mode":"wal","foreign_keys":1,"busy_timeout":5000}}
+[OK] App carregou em http://127.0.0.1:8765
+[OK] 2 sites próximos criados: 1 2
+<tifffile.TiffTag 320 @290> raised ValueError("invalid literal for int() with base 10: b'\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x0
+[OK] Enlace com clutter exibiu perda e classes TX/RX na UI
+[OK] 2 coberturas com clutter concluídas: 1 2
+[NB1/NB2 OSM online] {"usedWebGL":true,"width":1060,"height":944,"scaleBar":{"label":"5 km","widthPx":148,"meters":5000},"labelBoxes":[{"label":"Morro da Cruz A","box":{"x":542,"y":416,"w":107,"h":20},"needsLeader":false}]}
+[NB1/NB2 Satélite online] {"usedWebGL":true,"width":1060,"height":944,"scaleBar":{"label":"5 km","widthPx":148,"meters":5000},"labelBoxes":[{"label":"Morro da Cruz A","box":{"x":542,"y":416,"w":107,"h":20},"needsLeader":false}]}
+[OK] População individual: {"strong":42972,"weak":7389,"total":50361,"source":"WorldPop 2020 constrained (UNadj), ~100 m"}
+[OK] População combinada: {"strong":103119,"weak":13021,"total":116140,"redundant":9799}
+[NB5 Combinada 2 TX próximos] {"usedWebGL":true,"width":1060,"height":944,"scaleBar":{"label":"1 km","widthPx":120,"meters":1000},"labelBoxes":[{"label":"Morro da Cruz A","box":{"x":557,"y":399,"w":107,"h":20},"needsLeader":false},{"label":"Morro da Cruz B","box":{"x":527,"y":433,"w":106,"h":20},"needsLeader":false}]}
+[OK] NB5 interseção ZERO comprovada entre os 2 rótulos TX próximos
+[Cache regional antes] {"clutter":{"files":5,"bytes":162273,"regions":["S30W051"],"updated_at":"2026-12-24T19:53:26+00:00","source":"ESA WorldCover 2021 v200 (10 m)"},"population":{"files":1,"bytes":50812399,"regions":["BRA"],"updated_at":"2026-12-24T19:54:29+00:00","source":"WorldPop 2020 constrained (UNadj), ~100 m"},"total_bytes":50974672}
+[OK] Painel cache regional status + limpeza comprovados
+[NB1/NB2 Offline PNG] {"usedWebGL":false,"width":1000,"height":712,"scaleBar":{"label":"1 km","widthPx":97,"meters":1000},"labelBoxes":[{"label":"Morro da Cruz A","box":{"x":512,"y":300,"w":107,"h":20},"needsLeader":false}]}
+[NB1/NB2 Offline PDF] {"usedWebGL":false,"width":1000,"height":712,"scaleBar":{"label":"1 km","widthPx":97,"meters":1000},"labelBoxes":[{"label":"Morro da Cruz A","box":{"x":512,"y":300,"w":107,"h":20},"needsLeader":false}]}
+consoleErrors: 0 pageErrors: 0 badHttp: 0
+SMOKE_M7_CDP_PASS

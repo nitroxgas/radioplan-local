@@ -1,5 +1,7 @@
 .venv/
-data/
+/data/
+!backend/radioplan/data/
+!backend/radioplan/data/*.json.gz
 data/dem_cache/
 *.db
 *.db*

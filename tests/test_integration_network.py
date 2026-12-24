@@ -240,3 +240,31 @@ def test_importacao_opcional_sites_csv(tmp_path):
             f"\nImportação sites.csv: formato={d1['format']}, importados={d1['imported']}, "
             f"erros={len(d1['errors'])}, reimport skip={d2['skipped']}"
         )
+
+
+@pytest.mark.network
+def test_marco7_worldcover_e_worldpop_florianopolis(tmp_path: Path) -> None:
+    """Valida leitura real por Range do ESA WorldCover 10m (S30W051) e WorldPop 2020 BRA (~240k em 5 km)."""
+    import numpy as np
+    from radioplan.clutter import ClutterClient
+    from radioplan.population import compute_population_for_mask
+
+    cc = ClutterClient(cache_dir=tmp_path / "clutter", offline=False)
+    cls_centro, miss1 = cc.sample_class(-27.5954, -48.5480)
+    cls_agua, miss2 = cc.sample_class(-27.5800, -48.5700)
+    assert not miss1 and cls_centro == 50
+    assert not miss2 and cls_agua == 80
+
+    lat0, lon0 = -27.5954, -48.5480
+    dlat = 5.0 / 110.574
+    dlon = 5.0 / (111.320 * np.cos(np.radians(lat0)))
+    bounds = {"south": lat0 - dlat, "north": lat0 + dlat, "west": lon0 - dlon, "east": lon0 + dlon}
+    gh, gw = 120, 120
+    lats = np.linspace(bounds["north"], bounds["south"], gh)
+    lons = np.linspace(bounds["west"], bounds["east"], gw)
+    dist = np.sqrt(((lats - lat0) * 110.574)[:, None] ** 2 + ((lons - lon0) * 111.320 * np.cos(np.radians(lat0)))[None, :] ** 2)
+    mask = np.where(dist <= 5.0, 2, 0).astype(np.uint8)
+    pop = compute_population_for_mask(mask, bounds, cache_dir=tmp_path / "population", offline=False, mode="individual")
+    assert pop["countries"] == ["BRA"]
+    assert 200_000 <= pop["population_total"] <= 280_000
+    assert pop["population_strong"] + pop["population_weak"] == pop["population_total"]

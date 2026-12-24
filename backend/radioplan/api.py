@@ -13,7 +13,7 @@ import numpy as np
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse, Response
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .antennas import MAX_ANT_BYTES, builtin_antennas_payload, parse_ant_bytes, serialize_ant_text
 from .coords import azimuth_tn, parse_coordinate
@@ -32,7 +32,27 @@ from .coverage_combine import (
 )
 from .csv_io import CsvFormat, decode_csv_bytes, export_sites_csv, parse_sites_csv
 from .db import DEFAULT_COVERAGES_DIR, DEFAULT_DB_PATH, Database
+from .clutter import (
+    CLUTTER_CLASS_LABELS,
+    CLUTTER_SOURCE_LABEL,
+    DEFAULT_CLUTTER_CACHE_DIR,
+    ClutterClient,
+    clutter_terminal_loss_db,
+)
 from .dem import DEFAULT_CACHE_DIR, DemClient, DemError
+from .rf import dbm_to_uv
+from .population import (
+    DEFAULT_POP_CACHE_DIR,
+    PopulationError,
+    PopulationNoCountryError,
+    PopulationOfflineCacheMissError,
+    clear_regional_cache,
+    compute_population_for_combined,
+    compute_population_for_coverage,
+    get_regional_cache_status,
+    load_population_json,
+    save_population_json,
+)
 from .pdf_export import (
     build_combined_coverage_pdf,
     build_coverage_pdf,
@@ -117,6 +137,29 @@ class LinkCalcIn(BaseModel):
     reliability_pct: float = Field(default=70.0, gt=0, lt=100)
     use_two_rays: bool = False
     step_m: float = Field(default=10.0, gt=0)
+    clutter_enabled: bool = False
+    clutter_loss_table: dict[int, float] | None = None
+    clutter_h_ref_table: dict[int, float] | None = None
+
+    @field_validator("clutter_loss_table")
+    @classmethod
+    def _val_clutter_loss(cls, v: dict[int, float] | None) -> dict[int, float] | None:
+        if v is None:
+            return None
+        for k, val in v.items():
+            if not (0.0 <= float(val) <= 40.0):
+                raise ValueError(f"perda de clutter para classe {k} deve estar entre 0 e 40 dB")
+        return {int(k): float(val) for k, val in v.items()}
+
+    @field_validator("clutter_h_ref_table")
+    @classmethod
+    def _val_clutter_href(cls, v: dict[int, float] | None) -> dict[int, float] | None:
+        if v is None:
+            return None
+        for k, val in v.items():
+            if float(val) <= 0.0:
+                raise ValueError(f"altura de referência para classe {k} deve ser > 0 m")
+        return {int(k): float(val) for k, val in v.items()}
     tx_antenna_type: Literal["Omni", "Ellipse", "Cardio", "Yagi"] | None = None
     tx_antenna_id: int | None = None
     tx_auto_align: bool = True
@@ -166,6 +209,29 @@ class CoverageJobIn(BaseModel):
     max_range_km: float = Field(default=25.0, gt=0, le=300.0)
     resolution: Literal["rapida", "media", "alta", "ultra", "maxima"] = "rapida"
     replace_coverage_id: int | None = None
+    clutter_enabled: bool = False
+    clutter_loss_table: dict[int, float] | None = None
+    clutter_h_ref_table: dict[int, float] | None = None
+
+    @field_validator("clutter_loss_table")
+    @classmethod
+    def _val_clutter_loss(cls, v: dict[int, float] | None) -> dict[int, float] | None:
+        if v is None:
+            return None
+        for k, val in v.items():
+            if not (0.0 <= float(val) <= 40.0):
+                raise ValueError(f"perda de clutter para classe {k} deve estar entre 0 e 40 dB")
+        return {int(k): float(val) for k, val in v.items()}
+
+    @field_validator("clutter_h_ref_table")
+    @classmethod
+    def _val_clutter_href(cls, v: dict[int, float] | None) -> dict[int, float] | None:
+        if v is None:
+            return None
+        for k, val in v.items():
+            if float(val) <= 0.0:
+                raise ValueError(f"altura de referência para classe {k} deve ser > 0 m")
+        return {int(k): float(val) for k, val in v.items()}
     profile_step_m: float = Field(default=60.0, gt=0)
     weak_color: str = "#ffff00"
     strong_color: str = "#00ff00"
@@ -284,6 +350,8 @@ def create_app(
     db_path: Path | str = DEFAULT_DB_PATH,
     cache_dir: Path | str = DEFAULT_CACHE_DIR,
     coverages_dir: Path | str | None = None,
+    clutter_cache_dir: Path | str | None = None,
+    population_cache_dir: Path | str | None = None,
     offline: bool = False,
     max_workers: int | None = None,
     batch_delay_s: float = 0.0,
@@ -292,6 +360,16 @@ def create_app(
     db = Database(db_path=db_path, coverages_dir=coverages_dir)
     dem = DemClient(cache_dir=cache_dir, offline=offline)
     engine = ItmPropagationEngine(dem)
+    eff_clutter_dir = (
+        Path(clutter_cache_dir)
+        if clutter_cache_dir is not None
+        else (Path(db_path).parent / "cache" / "clutter" if Path(db_path) != DEFAULT_DB_PATH else DEFAULT_CLUTTER_CACHE_DIR)
+    )
+    eff_pop_dir = (
+        Path(population_cache_dir)
+        if population_cache_dir is not None
+        else (Path(db_path).parent / "cache" / "population" if Path(db_path) != DEFAULT_DB_PATH else DEFAULT_POP_CACHE_DIR)
+    )
     jobs: JobManager | None = None
 
     @asynccontextmanager
@@ -301,6 +379,7 @@ def create_app(
         jobs = JobManager(
             db=db,
             cache_dir=cache_dir,
+            clutter_cache_dir=eff_clutter_dir,
             offline=offline,
             max_workers=max_workers,
             batch_delay_s=batch_delay_s,
@@ -598,7 +677,37 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except DemError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
-        return _serialize_link_result(res, meta['tx_lat'], meta['tx_lon'], meta['rx_lat'], meta['rx_lon']), meta
+        out = _serialize_link_result(res, meta['tx_lat'], meta['tx_lon'], meta['rx_lat'], meta['rx_lon'])
+        if body.clutter_enabled:
+            cc = ClutterClient(eff_clutter_dir, offline=offline)
+            tx_cls, tx_miss = cc.sample_class(tx.lat, tx.lon)
+            rx_cls, rx_miss = cc.sample_class(rx.lat, rx.lon)
+            tx_cl = clutter_terminal_loss_db(
+                tx_cls, tx.antenna_height_m, body.freq_mhz, body.clutter_loss_table, body.clutter_h_ref_table
+            )
+            rx_cl = clutter_terminal_loss_db(
+                rx_cls, rx.antenna_height_m, body.freq_mhz, body.clutter_loss_table, body.clutter_h_ref_table
+            )
+            total_cl = round(tx_cl + rx_cl, 3)
+            out["clutter_enabled"] = True
+            out["clutter_loss_db"] = total_cl
+            out["clutter_tx_loss_db"] = round(tx_cl, 3)
+            out["clutter_rx_loss_db"] = round(rx_cl, 3)
+            out["clutter_tx_class"] = int(tx_cls)
+            out["clutter_rx_class"] = int(rx_cls)
+            out["clutter_tx_label"] = CLUTTER_CLASS_LABELS.get(int(tx_cls), f"Classe {tx_cls}")
+            out["clutter_rx_label"] = CLUTTER_CLASS_LABELS.get(int(rx_cls), f"Classe {rx_cls}")
+            out["clutter_source"] = CLUTTER_SOURCE_LABEL
+            out["total_path_loss_db"] = round(float(out["total_path_loss_db"]) + total_cl, 3)
+            new_rx_dbm = round(float(out["received_dbm"]) - total_cl, 3)
+            out["received_dbm"] = new_rx_dbm
+            out["received_uv"] = round(dbm_to_uv(new_rx_dbm), 4)
+            out["fade_margin_db"] = round(float(out["fade_margin_db"]) - total_cl, 3)
+            if tx_miss or rx_miss:
+                out.setdefault("warnings", []).append(
+                    "Dados de clutter indisponíveis no cache local (modo offline) para um ou mais terminais; perda de clutter aplicada apenas onde disponível."
+                )
+        return out, meta
 
     @app.post("/api/links/calculate")
     def calculate_link(body: LinkCalcIn) -> dict[str, Any]:
@@ -1100,7 +1209,8 @@ def create_app(
             strong_color=comb.get("strong_color", "#00ff00"),
             opacity=float(comb.get("opacity", 0.55)),
         )
-        pdf_bytes = build_combined_coverage_pdf(comb, eff_mode, png_bytes, map_img=map_img)
+        pop_data = load_population_json(grid_path.parent)
+        pdf_bytes = build_combined_coverage_pdf(comb, eff_mode, png_bytes, map_img=map_img, population=pop_data)
         return Response(
             content=pdf_bytes,
             media_type="application/pdf",
@@ -1122,6 +1232,36 @@ def create_app(
     ) -> Response:
         eff_mode = mode or (body.mode if body else None)
         return _export_combined_pdf(combined_id, eff_mode, body.map_image_base64 if body else None)
+
+    @app.get("/api/coverages/combined/{combined_id}/population")
+    def get_combined_population(combined_id: int) -> dict[str, Any]:
+        _comb, grid_path = _safe_combined_grid(combined_id)
+        pop = load_population_json(grid_path.parent)
+        return {"calculated": pop is not None, "population": pop}
+
+    @app.post("/api/coverages/combined/{combined_id}/population")
+    def compute_combined_population(
+        combined_id: int,
+        mode: Literal["best_signal", "overlap"] | None = Query(default=None),
+    ) -> dict[str, Any]:
+        comb, grid_path = _safe_combined_grid(combined_id)
+        eff_mode = mode or comb.get("mode", "best_signal")
+        try:
+            pop = compute_population_for_combined(
+                grid_path=grid_path,
+                bounds=comb["bounds"],
+                mode=eff_mode,
+                cache_dir=eff_pop_dir,
+                offline=offline,
+            )
+        except PopulationOfflineCacheMissError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except PopulationNoCountryError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except PopulationError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        save_population_json(grid_path.parent, pop)
+        return {"calculated": True, "population": pop}
 
     @app.get("/api/coverages/{coverage_id}")
     def get_coverage(coverage_id: int) -> dict[str, Any]:
@@ -1208,8 +1348,9 @@ def create_app(
             ant_row = db.get_antenna(int(cov["antenna_id"]))
             if ant_row:
                 ant_name = ant_row["name"]
+        pop_data = load_population_json(p.parent)
         pdf_bytes = build_coverage_pdf(
-            cov, overlay_bytes, map_img=map_img, coords_info=coords_info, antenna_name=ant_name
+            cov, overlay_bytes, map_img=map_img, coords_info=coords_info, antenna_name=ant_name, population=pop_data
         )
         return Response(
             content=pdf_bytes,
@@ -1224,6 +1365,44 @@ def create_app(
     @app.post("/api/coverages/{coverage_id}/export.pdf")
     def post_coverage_pdf(coverage_id: int, body: PdfMapIn | None = None) -> Response:
         return _export_coverage_pdf(coverage_id, body.map_image_base64 if body else None)
+
+    @app.get("/api/coverages/{coverage_id}/population")
+    def get_coverage_population(coverage_id: int) -> dict[str, Any]:
+        p = _safe_coverage_file(coverage_id, "grid_relpath")
+        pop = load_population_json(p.parent)
+        return {"calculated": pop is not None, "population": pop}
+
+    @app.post("/api/coverages/{coverage_id}/population")
+    def compute_coverage_population(coverage_id: int) -> dict[str, Any]:
+        cov = db.get_coverage(coverage_id)
+        if not cov:
+            raise HTTPException(status_code=404, detail="cobertura não encontrada")
+        grid_path = _safe_coverage_file(coverage_id, "grid_relpath")
+        try:
+            pop = compute_population_for_coverage(
+                grid_path=grid_path,
+                bounds=cov["bounds"],
+                weak_dbm=float(cov["weak_threshold_dbm"]),
+                strong_dbm=float(cov["strong_threshold_dbm"]),
+                cache_dir=eff_pop_dir,
+                offline=offline,
+            )
+        except PopulationOfflineCacheMissError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except PopulationNoCountryError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except PopulationError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        save_population_json(grid_path.parent, pop)
+        return {"calculated": True, "population": pop}
+
+    @app.get("/api/cache/regional/status")
+    def regional_cache_status() -> dict[str, Any]:
+        return get_regional_cache_status(eff_clutter_dir, eff_pop_dir)
+
+    @app.delete("/api/cache/regional/{kind}")
+    def regional_cache_clear(kind: Literal["clutter", "population", "all"]) -> dict[str, Any]:
+        return clear_regional_cache(kind, eff_clutter_dir, eff_pop_dir)
 
     @app.get("/api/coverages/{coverage_id}/sample")
     def get_coverage_sample(

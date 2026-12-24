@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Play, XCircle, Trash2, Download, Printer, Crosshair, ArrowRight, Pencil, FileText, X, Copy, Check } from "lucide-react";
+import { Play, XCircle, Trash2, Download, Printer, Crosshair, ArrowRight, Pencil, FileText, X, Copy, Check, Users, HardDrive } from "lucide-react";
 import type maplibregl from "maplibre-gl";
 import { composeMapPng, downloadBlob, downloadDataUrl } from "../lib/mapExport";
 import { api } from "../lib/api";
@@ -14,7 +14,9 @@ import type {
   CoverageJobStatus,
   CoverageRecord,
   CoverageSample,
+  PopulationResult,
   PresetRecord,
+  RegionalCacheStatus,
   SiteRecord,
 } from "../types";
 
@@ -112,6 +114,12 @@ export function CoverageTab({
   const [editingCoverageId, setEditingCoverageId] = useState<number | null>(null);
   const [editingCoverageName, setEditingCoverageName] = useState<string>("");
   const [exporting, setExporting] = useState<string | null>(null);
+  const [clutterEnabled, setClutterEnabled] = useState(false);
+  const [population, setPopulation] = useState<PopulationResult | null>(null);
+  const [popBusy, setPopBusy] = useState(false);
+  const [popErr, setPopErr] = useState<string | null>(null);
+  const [cacheStatus, setCacheStatus] = useState<RegionalCacheStatus | null>(null);
+  const [cacheBusy, setCacheBusy] = useState(false);
 
   const [job, setJob] = useState<CoverageJobStatus | null>(null);
   const [formErr, setFormErr] = useState<string | null>(null);
@@ -202,6 +210,7 @@ export function CoverageTab({
     if (p.strong_color) setStrongColor(String(p.strong_color));
     setMaxRangeKm(String(c.max_range_km ?? 15));
     setResolution(c.resolution || "rapida");
+    setClutterEnabled(Boolean(p.clutter_enabled));
     onSelectCoverage(c);
   }
 
@@ -264,6 +273,7 @@ export function CoverageTab({
         strong_color: strongColor,
         opacity,
         replace_coverage_id: isReplace ? editingCoverageId : null,
+        clutter_enabled: clutterEnabled,
       });
       setJob(started);
       if (asCopy) {
@@ -319,6 +329,64 @@ export function CoverageTab({
     } finally {
       setExporting(null);
     }
+  }
+
+  async function refreshCacheStatus() {
+    try {
+      setCacheStatus(await api.getRegionalCacheStatus());
+    } catch {
+      // ignora
+    }
+  }
+
+  useEffect(() => {
+    void refreshCacheStatus();
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    setPopulation(null);
+    setPopErr(null);
+    if (!activeCoverage) return;
+    api.getCoveragePopulation(activeCoverage.id)
+      .then((res) => { if (alive && res.calculated) setPopulation(res.population); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [activeCoverage?.id]);
+
+  async function handleComputeCoveragePopulation() {
+    if (!activeCoverage) return;
+    setPopBusy(true);
+    setPopErr(null);
+    try {
+      const res = await api.computeCoveragePopulation(activeCoverage.id);
+      setPopulation(res.population);
+      void refreshCacheStatus();
+    } catch (err) {
+      setPopErr(err instanceof Error ? err.message : "Erro ao calcular população coberta");
+    } finally {
+      setPopBusy(false);
+    }
+  }
+
+  async function handleClearCache(kind: "clutter" | "population") {
+    const label = kind === "clutter" ? "clutter" : "população";
+    if (!window.confirm(`Limpar cache regional de ${label}? (DEM, coberturas e banco não serão afetados)`)) {
+      return;
+    }
+    setCacheBusy(true);
+    try {
+      const res = await api.clearRegionalCache(kind);
+      setCacheStatus(res.status);
+    } finally {
+      setCacheBusy(false);
+    }
+  }
+
+  function formatBytes(b: number): string {
+    if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+    if (b >= 1024) return `${(b / 1024).toFixed(1)} KB`;
+    return `${b} B`;
   }
 
   // Polling do job assíncrono
@@ -550,6 +618,15 @@ export function CoverageTab({
             Forte <input type="color" value={strongColor} onChange={(e) => setStrongColor(e.target.value)} className="h-5 w-7 bg-transparent" />
           </label>
         </div>
+        <div className="col-span-2 rounded border border-slate-800 bg-slate-950/50 p-1.5">
+          <label className="flex items-center gap-2 text-[11px] text-slate-200">
+            <input type="checkbox" checked={clutterEnabled} onChange={(e) => setClutterEnabled(e.target.checked)} />
+            Considerar clutter (floresta/urbano)
+          </label>
+          <div className="mt-0.5 pl-5 text-[10px] text-slate-400">
+            Perda adicional estimada por árvores/construções (ESA WorldCover 2021, 10 m). Aproximação; não substitui medição.
+          </div>
+        </div>
 {editingCoverageId !== null && (
           <div className="col-span-2 flex items-center justify-between rounded border border-amber-500/50 bg-amber-950/40 px-2 py-1 text-[11px] text-amber-200">
             <span className="truncate font-medium">Editando cobertura: {editingCoverageName}</span>
@@ -697,6 +774,39 @@ export function CoverageTab({
             Nota: o preview MapLibre interpola em Web Mercator (pequeno desvio &gt; 50 km); PNG e KMZ usam EPSG:4326 exato.
           </div>
 
+          <div className="mt-2 rounded border border-slate-800 bg-slate-950/70 p-2 text-[11px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium text-slate-200">População coberta</span>
+              <button
+                type="button"
+                disabled={popBusy}
+                onClick={() => void handleComputeCoveragePopulation()}
+                className="inline-flex items-center gap-1 rounded bg-indigo-700 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-indigo-600 disabled:opacity-40"
+              >
+                <Users className="h-3 w-3" /> {popBusy ? "Calculando..." : "Calcular população coberta"}
+              </button>
+            </div>
+            {popBusy && (
+              <div className="mt-1 text-[10px] text-sky-300">
+                Baixando/lendo dados regionais do país (WorldPop 2020 constrained, ~48 MB BRA na 1ª vez)...
+              </div>
+            )}
+            {popErr && <div className="mt-1 text-[10px] text-amber-300">{popErr}</div>}
+            {population && (
+              <div className="mt-1.5 space-y-0.5">
+                <div className="grid grid-cols-3 gap-1 text-[11px] text-slate-100">
+                  <div>Forte: <b>{population.population_strong.toLocaleString("pt-BR")}</b></div>
+                  <div>Fraco: <b>{population.population_weak.toLocaleString("pt-BR")}</b></div>
+                  <div>Total: <b>{population.population_total.toLocaleString("pt-BR")}</b></div>
+                </div>
+                <div className="text-[10px] text-slate-400">
+                  Fonte: {population.source} · {population.from_cache ? "Lendo do cache local" : "Baixado para o cache regional"}
+                  {population.estimated_countries.length > 0 ? ` · País estimado: ${population.estimated_countries.join(", ")}` : ""}
+                </div>
+              </div>
+            )}
+          </div>
+
           {lastSample && (
             <div className="mt-2 rounded bg-slate-950 p-2 text-[11px]">
               {lastSample.sample.out_of_bounds ? (
@@ -724,6 +834,62 @@ export function CoverageTab({
           )}
         </div>
       )}
+
+      {/* Painel Dados Regionais (Cache) */}
+      <div className="rounded-lg border border-slate-800 bg-slate-900/60 p-2.5 text-[11px]">
+        <div className="mb-1.5 flex items-center justify-between">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-slate-200">
+            <HardDrive className="h-3.5 w-3.5 text-sky-400" /> Dados regionais (Cache)
+          </span>
+          <button
+            type="button"
+            onClick={() => void refreshCacheStatus()}
+            className="text-[10px] text-sky-400 hover:underline"
+          >
+            Atualizar
+          </button>
+        </div>
+        {cacheStatus ? (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between rounded border border-slate-800 bg-slate-950/60 px-2 py-1">
+              <div>
+                <div className="font-medium text-slate-200">Clutter (WorldCover 2021)</div>
+                <div className="text-[10px] text-slate-400">
+                  {formatBytes(cacheStatus.clutter.bytes)} · {cacheStatus.clutter.files} arq.
+                  {cacheStatus.clutter.regions.length > 0 ? ` · ${cacheStatus.clutter.regions.join(", ")}` : " · vazio"}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={cacheBusy || cacheStatus.clutter.files === 0}
+                onClick={() => void handleClearCache("clutter")}
+                className="rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[10px] text-slate-200 hover:border-red-500 hover:text-red-300 disabled:opacity-40"
+              >
+                Limpar cache de clutter
+              </button>
+            </div>
+            <div className="flex items-center justify-between rounded border border-slate-800 bg-slate-950/60 px-2 py-1">
+              <div>
+                <div className="font-medium text-slate-200">População (WorldPop 2020)</div>
+                <div className="text-[10px] text-slate-400">
+                  {formatBytes(cacheStatus.population.bytes)} · {cacheStatus.population.files} arq.
+                  {cacheStatus.population.regions.length > 0 ? ` · ${cacheStatus.population.regions.join(", ")}` : " · vazio"}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={cacheBusy || cacheStatus.population.files === 0}
+                onClick={() => void handleClearCache("population")}
+                className="rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[10px] text-slate-200 hover:border-red-500 hover:text-red-300 disabled:opacity-40"
+              >
+                Limpar cache de população
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="text-[10px] text-slate-400">Carregando status do cache regional...</div>
+        )}
+      </div>
 
       {/* Lista de Coberturas Salvas */}
       <div className="rounded-lg border border-slate-800 bg-slate-900/60 p-2.5">

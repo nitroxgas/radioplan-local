@@ -11,6 +11,8 @@ import type {
   LinkResultData,
   ParsedCoords,
   PresetRecord,
+  PopulationResponse,
+  RegionalCacheStatus,
   SiteRecord,
 } from "../types";
 
@@ -284,6 +286,29 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ map_image_base64: mapImageBase64 || null }),
+    }),
+
+  getCoveragePopulation: (id: number) =>
+    reqJson<PopulationResponse>(`/api/coverages/${id}/population`),
+
+  computeCoveragePopulation: (id: number) =>
+    reqJson<PopulationResponse>(`/api/coverages/${id}/population`, { method: "POST" }),
+
+  getCombinedPopulation: (id: number) =>
+    reqJson<PopulationResponse>(`/api/coverages/combined/${id}/population`),
+
+  computeCombinedPopulation: (id: number, mode?: CombinedCoverageMode) =>
+    reqJson<PopulationResponse>(
+      `/api/coverages/combined/${id}/population${mode ? "?mode=" + mode : ""}`,
+      { method: "POST" }
+    ),
+
+  getRegionalCacheStatus: () =>
+    reqJson<RegionalCacheStatus>("/api/cache/regional/status"),
+
+  clearRegionalCache: (kind: "clutter" | "population" | "all") =>
+    reqJson<{ cleared: string[]; status: RegionalCacheStatus }>(`/api/cache/regional/${kind}`, {
+      method: "DELETE",
     }),
 
   sampleCoverage: (id: number, lat: number, lon: number) =>

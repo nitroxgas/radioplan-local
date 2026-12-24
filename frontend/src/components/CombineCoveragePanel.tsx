@@ -1,9 +1,9 @@
-import { useMemo, useState } from "react";
-import { Layers, Download, Printer, Trash2, CheckSquare, Square, AlertTriangle, Pencil, FileText, X, Copy } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Layers, Download, Printer, Trash2, CheckSquare, Square, AlertTriangle, Pencil, FileText, X, Copy, Users } from "lucide-react";
 import type maplibregl from "maplibre-gl";
 import { composeMapPng, downloadBlob, downloadDataUrl } from "../lib/mapExport";
 import { api } from "../lib/api";
-import type { CombinedCoverageMode, CombinedCoverageRecord, CoverageRecord } from "../types";
+import type { CombinedCoverageMode, CombinedCoverageRecord, CoverageRecord, PopulationResult } from "../types";
 
 type BandFilter = "all" | "vhf" | "uhf" | "915" | "2400" | "custom";
 
@@ -63,6 +63,9 @@ export function CombineCoveragePanel(props: CombineCoveragePanelProps) {
   const [editingCombinedId, setEditingCombinedId] = useState<number | null>(null);
   const [editingCombinedName, setEditingCombinedName] = useState<string>("");
   const [exporting, setExporting] = useState<string | null>(null);
+  const [population, setPopulation] = useState<PopulationResult | null>(null);
+  const [popBusy, setPopBusy] = useState(false);
+  const [popErr, setPopErr] = useState<string | null>(null);
 
   const filteredCoverages = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -90,6 +93,31 @@ export function CombineCoveragePanel(props: CombineCoveragePanelProps) {
 
   function clearSelection() {
     setSelectedIds([]);
+  }
+
+  useEffect(() => {
+    let alive = true;
+    setPopulation(null);
+    setPopErr(null);
+    if (!activeCombined) return;
+    api.getCombinedPopulation(activeCombined.id)
+      .then((res) => { if (alive && res.calculated) setPopulation(res.population); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [activeCombined?.id]);
+
+  async function handleComputeCombinedPopulation() {
+    if (!activeCombined) return;
+    setPopBusy(true);
+    setPopErr(null);
+    try {
+      const res = await api.computeCombinedPopulation(activeCombined.id, combinedMode);
+      setPopulation(res.population);
+    } catch (e) {
+      setPopErr(e instanceof Error ? e.message : "Erro ao calcular população coberta");
+    } finally {
+      setPopBusy(false);
+    }
   }
 
   function handleStartEditCombined(c: CombinedCoverageRecord) {
@@ -478,6 +506,44 @@ export function CombineCoveragePanel(props: CombineCoveragePanelProps) {
             >
               <Printer className="h-3 w-3" /> Imprimir Relatório
             </button>
+          </div>
+
+          <div className="mt-2 rounded border border-slate-800 bg-slate-950/70 p-2 text-[11px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium text-slate-200">População coberta (sem dupla contagem)</span>
+              <button
+                type="button"
+                disabled={popBusy}
+                onClick={() => void handleComputeCombinedPopulation()}
+                className="inline-flex items-center gap-1 rounded bg-indigo-700 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-indigo-600 disabled:opacity-40"
+              >
+                <Users className="h-3 w-3" /> {popBusy ? "Calculando..." : "Calcular população coberta"}
+              </button>
+            </div>
+            {popBusy && (
+              <div className="mt-1 text-[10px] text-sky-300">
+                Baixando/lendo dados regionais do país (WorldPop 2020 constrained, ~48 MB BRA na 1ª vez)...
+              </div>
+            )}
+            {popErr && <div className="mt-1 text-[10px] text-amber-300">{popErr}</div>}
+            {population && (
+              <div className="mt-1.5 space-y-0.5">
+                <div className="grid grid-cols-3 gap-1 text-[11px] text-slate-100">
+                  <div>Forte: <b>{population.population_strong.toLocaleString("pt-BR")}</b></div>
+                  <div>Fraco: <b>{population.population_weak.toLocaleString("pt-BR")}</b></div>
+                  <div>Total: <b>{population.population_total.toLocaleString("pt-BR")}</b></div>
+                </div>
+                {population.population_redundant !== undefined && (
+                  <div className="text-[10px] text-sky-300">
+                    Redundância (≥ 2 est.): <b>{population.population_redundant.toLocaleString("pt-BR")}</b> hab.
+                  </div>
+                )}
+                <div className="text-[10px] text-slate-400">
+                  Fonte: {population.source} · {population.from_cache ? "Lendo do cache local" : "Baixado para o cache regional"}
+                  {population.estimated_countries.length > 0 ? ` · País estimado: ${population.estimated_countries.join(", ")}` : ""}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

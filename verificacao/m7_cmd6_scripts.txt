@@ -1,0 +1,22 @@
+START_SH_SYNTAX_OK
+start.bat CRLF=65 LF_ONLY=0
+START_BAT_CRLF_AND_Q7_OK
+)
+
+set "NEED_INSTALL=0"
+if not exist ".venv\Scripts\uvicorn.exe" set "NEED_INSTALL=1"
+
+".venv\Scripts\python.exe" -c "import hashlib, pathlib, sys; cur = hashlib.sha256(pathlib.Path('requirements.txt').read_bytes()).hexdigest(); p = pathlib.Path('.venv/.req_sha256'); saved = p.read_text(encoding='ascii').strip() if p.exists() else ''; sys.exit(0 if saved == cur else 1)"
+if errorlevel 1 set "NEED_INSTALL=1"
+
+if "%NEED_INSTALL%"=="1" (
+  echo Instalando dependencias binarias...
+  ".venv\Scripts\python.exe" -m pip install --only-binary=:all: -r requirements.txt
+  if errorlevel 1 exit /b 1
+  ".venv\Scripts\python.exe" -c "import hashlib, pathlib; pathlib.Path('.venv/.req_sha256').write_text(hashlib.sha256(pathlib.Path('requirements.txt').read_bytes()).hexdigest(), encoding='ascii')"
+)
+
+echo Iniciando RadioPlan Local em http://127.0.0.1:8765 ...
+start "" /b ".venv\Scripts\python.exe" -m uvicorn radioplan.api:app --host 127.0.0.1 --port 8765
+
+set "READY=0"

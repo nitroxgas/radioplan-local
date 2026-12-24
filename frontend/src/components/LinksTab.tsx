@@ -55,6 +55,7 @@ export function LinksTab({
 }: LinksTabProps) {
   const [linkName, setLinkName] = useState("Novo Enlace");
   const [editingLinkId, setEditingLinkId] = useState<number | null>(null);
+  const [clutterEnabled, setClutterEnabled] = useState(false);
   const [editingLinkName, setEditingLinkName] = useState<string>("");
   const [exportingPdf, setExportingPdf] = useState(false);
   const [txSiteId, setTxSiteId] = useState<string>("");
@@ -200,6 +201,7 @@ export function LinksTab({
       rx_sensitivity_uv: null,
       reliability_pct: Math.min(99, Math.max(1, Number(reliability.replace(",", ".")) || 70)),
       use_two_rays: useTwoRays,
+      clutter_enabled: clutterEnabled,
       tx_antenna_id: txAntennaId,
       rx_antenna_id: rxAntennaId,
       tx_auto_align: txAutoAlign,
@@ -268,6 +270,7 @@ export function LinksTab({
     rxLoss,
     reliability,
     useTwoRays,
+    clutterEnabled,
     txAntennaId,
     rxAntennaId,
     txAutoAlign,
@@ -316,6 +319,7 @@ export function LinksTab({
     if (p.rx_line_loss_db !== undefined) setRxLoss(String(p.rx_line_loss_db));
     if (p.reliability_pct !== undefined) setReliability(String(p.reliability_pct));
     if (p.use_two_rays !== undefined) setUseTwoRays(Boolean(p.use_two_rays));
+    setClutterEnabled(Boolean(p.clutter_enabled));
     const txAid = (lk as unknown as { tx_antenna_id?: number | null }).tx_antenna_id ?? (p.tx_antenna_id as number | null | undefined) ?? null;
     const rxAid = (lk as unknown as { rx_antenna_id?: number | null }).rx_antenna_id ?? (p.rx_antenna_id as number | null | undefined) ?? null;
     setTxAntennaId(txAid);
@@ -630,6 +634,15 @@ export function LinksTab({
           <input type="checkbox" checked={useTwoRays} onChange={(e) => setUseTwoRays(e.target.checked)} />
           Usar Modelo Dois Raios (LoS)
         </label>
+        <div className="col-span-2 rounded border border-slate-800 bg-slate-950/50 p-1.5">
+          <label className="flex items-center gap-2 text-[11px] text-slate-200">
+            <input type="checkbox" checked={clutterEnabled} onChange={(e) => setClutterEnabled(e.target.checked)} />
+            Considerar clutter (floresta/urbano)
+          </label>
+          <div className="mt-0.5 pl-5 text-[10px] text-slate-400">
+            Perda adicional estimada por árvores/construções (ESA WorldCover 2021, 10 m). Aproximação; não substitui medição.
+          </div>
+        </div>
         {editingLinkId !== null && (
           <div className="col-span-2 flex items-center justify-between rounded border border-amber-500/50 bg-amber-950/40 px-2 py-1 text-[11px] text-amber-200">
             <span className="truncate font-medium">Editando: {editingLinkName}</span>
@@ -702,6 +715,14 @@ export function LinksTab({
             <div>Obstrução: <b>{result.terrain_loss_db.toFixed(2)} dB</b></div>
             <div>Estatística: <b>{result.statistical_loss_db.toFixed(2)} dB</b></div>
             <div>Perda Total: <b>{result.total_path_loss_db.toFixed(2)} dB</b></div>
+            {result.clutter_enabled && (
+              <div className="col-span-2 text-emerald-300">
+                Clutter (WorldCover 2021, 10 m): <b>+{(result.clutter_loss_db ?? 0).toFixed(2)} dB</b>
+                {result.clutter_tx_label || result.clutter_rx_label
+                  ? ` (TX: ${result.clutter_tx_label ?? "—"} · RX: ${result.clutter_rx_label ?? "—"})`
+                  : ""}
+              </div>
+            )}
             <div>Azimute TN: <b>{result.azimuth_tx_tn.toFixed(2)}°</b> / <b>{result.azimuth_rx_tn.toFixed(2)}°</b></div>
             <div>Tilt TX / RX: <b>{result.tilt_tx_deg.toFixed(2)}°</b> / <b>{result.tilt_rx_deg.toFixed(2)}°</b></div>
           </div>

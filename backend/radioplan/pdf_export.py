@@ -155,6 +155,7 @@ def build_coverage_pdf(
     map_img: Image.Image | None = None,
     coords_info: dict[str, Any] | None = None,
     antenna_name: str | None = None,
+    population: dict[str, Any] | None = None,
 ) -> bytes:
     """Gera PDF completo de cobertura individual em PT-BR (P2)."""
     pdf = _new_pdf("Relatório de Cobertura RF", cov["name"])
@@ -185,6 +186,22 @@ def build_coverage_pdf(
         ("Área Fraco / Forte", f"Fraco: {cov['weak_area_km2']:.2f} km²  •  Forte: {cov['strong_area_km2']:.2f} km²"),
         ("Área Total Coberta", f"{cov['total_area_km2']:.2f} km²"),
     ]
+    if params.get("clutter_enabled"):
+        rows.append(("Clutter (ESA WorldCover 2021, 10 m)", "Ativo (aproximação por classe no terminal AGL)"))
+    else:
+        rows.append(("Clutter (uso do solo)", "Desligado"))
+    if population:
+        rows.append((
+            "População Coberta",
+            (
+                f"Forte: {population.get('population_strong', 0):,}  •  "
+                f"Fraco: {population.get('population_weak', 0):,}  •  "
+                f"Total: {population.get('population_total', 0):,}"
+            ).replace(",", "."),
+        ))
+        rows.append(("Fonte População", str(population.get("source") or "WorldPop 2020 constrained (UNadj), ~100 m")))
+    else:
+        rows.append(("População Coberta", "Não calculada"))
     _draw_kv_table(pdf, "Parâmetros RF e Áreas de Cobertura", rows)
     return bytes(pdf.output())
 
@@ -194,6 +211,7 @@ def build_combined_coverage_pdf(
     mode: str,
     overlay_png_bytes: bytes,
     map_img: Image.Image | None = None,
+    population: dict[str, Any] | None = None,
 ) -> bytes:
     """Gera PDF completo de cobertura combinada em PT-BR (P2)."""
     mode_label = "Redundância (Sobreposição)" if mode == "overlap" else "Melhor Sinal (Fraco/Forte)"
@@ -216,6 +234,18 @@ def build_combined_coverage_pdf(
         ("Sobreposição (≥ 2 est.)", f"{comb['area_overlap_2plus_km2']:.2f} km²"),
         ("Ganho vs Maior Indiv.", f"+{comb['gain_km2']:.2f} km²"),
     ]
+    if population:
+        pop_txt = (
+            f"Forte: {population.get('population_strong', 0):,}  •  "
+            f"Fraco: {population.get('population_weak', 0):,}  •  "
+            f"Total: {population.get('population_total', 0):,}"
+        ).replace(",", ".")
+        if population.get("population_redundant") is not None:
+            pop_txt += f"  •  Redundância (≥ 2 est.): {population['population_redundant']:,}".replace(",", ".")
+        rows.append(("População Coberta (sem dupla contagem)", pop_txt))
+        rows.append(("Fonte População", str(population.get("source") or "WorldPop 2020 constrained (UNadj), ~100 m")))
+    else:
+        rows.append(("População Coberta", "Não calculada"))
     _draw_kv_table(pdf, "Resumo da Combinação", rows)
 
     # Tabela de estações participantes (snapshot resiliente)
@@ -388,5 +418,13 @@ def build_link_pdf(
         ("Perdas de Propagação", f"Espaço Livre: {result['fspl_db']:.2f} dB • Obstrução: {result['terrain_loss_db']:.2f} dB • Estatística: {result['statistical_loss_db']:.2f} dB • Total: {result['total_path_loss_db']:.2f} dB"),
         ("Visada e 1ª Fresnel", f"LoS: {'Livre' if result.get('los_clear') else 'Obstruída'}  •  Folga mín.: {result.get('min_clearance_m', 0):.1f} m ({result.get('min_clearance_pct', 0):.0f}%)"),
     ]
+    if params.get("clutter_enabled") or result.get("clutter_enabled"):
+        cl_loss = float(result.get("clutter_loss_db", 0.0))
+        tx_lbl = result.get("clutter_tx_label") or f"classe {result.get('clutter_tx_class', 0)}"
+        rx_lbl = result.get("clutter_rx_label") or f"classe {result.get('clutter_rx_class', 0)}"
+        rows_rf.append((
+            "Clutter (ESA WorldCover 2021, 10 m)",
+            f"+{cl_loss:.2f} dB  (TX: {tx_lbl}  •  RX: {rx_lbl})",
+        ))
     _draw_kv_table(pdf, "Balanço de Enlace RF", rows_rf)
     return bytes(pdf.output())

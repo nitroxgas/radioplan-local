@@ -32,18 +32,14 @@ if not exist ".venv\Scripts\python.exe" (
 set "NEED_INSTALL=0"
 if not exist ".venv\Scripts\uvicorn.exe" set "NEED_INSTALL=1"
 
-for /f "usebackq delims=" %%H in (`".venv\Scripts\python.exe" -c "import hashlib, pathlib; print(hashlib.sha256(pathlib.Path('requirements.txt').read_bytes()).hexdigest())"`) do set "CUR_HASH=%%H"
-set "SAVED_HASH="
-if exist ".venv\.req_sha256" (
-  set /p SAVED_HASH=<".venv\.req_sha256"
-)
-if not "%CUR_HASH%"=="%SAVED_HASH%" set "NEED_INSTALL=1"
+".venv\Scripts\python.exe" -c "import hashlib, pathlib, sys; cur = hashlib.sha256(pathlib.Path('requirements.txt').read_bytes()).hexdigest(); p = pathlib.Path('.venv/.req_sha256'); saved = p.read_text(encoding='ascii').strip() if p.exists() else ''; sys.exit(0 if saved == cur else 1)"
+if errorlevel 1 set "NEED_INSTALL=1"
 
 if "%NEED_INSTALL%"=="1" (
   echo Instalando dependencias binarias...
   ".venv\Scripts\python.exe" -m pip install --only-binary=:all: -r requirements.txt
   if errorlevel 1 exit /b 1
-  ".venv\Scripts\python.exe" -c "import pathlib; pathlib.Path('.venv/.req_sha256').write_text('%CUR_HASH%', encoding='ascii')"
+  ".venv\Scripts\python.exe" -c "import hashlib, pathlib; pathlib.Path('.venv/.req_sha256').write_text(hashlib.sha256(pathlib.Path('requirements.txt').read_bytes()).hexdigest(), encoding='ascii')"
 )
 
 echo Iniciando RadioPlan Local em http://127.0.0.1:8765 ...
