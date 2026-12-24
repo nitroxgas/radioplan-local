@@ -1,0 +1,631 @@
+"""API REST FastAPI do RadioPlan Local (Marco 2)."""
+from __future__ import annotations
+
+import sqlite3
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, Literal
+
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, PlainTextResponse
+from pydantic import BaseModel, Field, model_validator
+
+from .coords import parse_coordinate
+from .coverage import (
+    RESOLUTION_PRESETS,
+    JobManager,
+    field_strength_dbuvm,
+    sample_coverage,
+)
+from .csv_io import CsvFormat, decode_csv_bytes, export_sites_csv, parse_sites_csv
+from .db import DEFAULT_COVERAGES_DIR, DEFAULT_DB_PATH, Database
+from .dem import DEFAULT_CACHE_DIR, DemClient, DemError
+from .rf import ItmPropagationEngine, LinkParams, Site, make_antenna, uv_to_dbm
+
+
+# ------------------------------------------------------------ Schemas Pydantic
+class SiteIn(BaseModel):
+    name: str = Field(..., min_length=1, max_length=200)
+    lat: float = Field(..., ge=-90.0, le=90.0)
+    lon: float = Field(..., ge=-180.0, le=180.0)
+    elevation_m: float | None = None
+    group_name: str = ""
+    description: str = ""
+    zoom: int = Field(default=15, ge=1, le=22)
+    is_home: bool = False
+    auto_elevation: bool = False
+
+
+class SiteUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    lat: float | None = Field(default=None, ge=-90.0, le=90.0)
+    lon: float | None = Field(default=None, ge=-180.0, le=180.0)
+    elevation_m: float | None = None
+    group_name: str | None = None
+    description: str | None = None
+    zoom: int | None = Field(default=None, ge=1, le=22)
+
+
+class PresetIn(BaseModel):
+    name: str = Field(..., min_length=1, max_length=200)
+    description: str = ""
+    freq_mhz: float = Field(..., gt=0)
+    tx_power_w: float = Field(..., gt=0)
+    tx_line_loss_db: float = Field(default=0.5, ge=0)
+    tx_antenna_gain_dbi: float = 0.0
+    rx_antenna_gain_dbi: float = 0.0
+    rx_line_loss_db: float = Field(default=0.5, ge=0)
+    rx_sensitivity_dbm: float
+    reliability_pct: float = Field(default=70.0, gt=0, lt=100)
+    use_two_rays: bool = False
+    antenna_type: Literal["Omni", "Ellipse", "Cardio", "Yagi"] = "Omni"
+
+
+class PresetUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = None
+    freq_mhz: float | None = Field(default=None, gt=0)
+    tx_power_w: float | None = Field(default=None, gt=0)
+    tx_line_loss_db: float | None = Field(default=None, ge=0)
+    tx_antenna_gain_dbi: float | None = None
+    rx_antenna_gain_dbi: float | None = None
+    rx_line_loss_db: float | None = Field(default=None, ge=0)
+    rx_sensitivity_dbm: float | None = None
+    reliability_pct: float | None = Field(default=None, gt=0, lt=100)
+    use_two_rays: bool | None = None
+    antenna_type: Literal["Omni", "Ellipse", "Cardio", "Yagi"] | None = None
+
+
+class LinkCalcIn(BaseModel):
+    tx_site_id: int | None = None
+    rx_site_id: int | None = None
+    tx_name: str = ""
+    tx_lat: float | None = Field(default=None, ge=-90.0, le=90.0)
+    tx_lon: float | None = Field(default=None, ge=-180.0, le=180.0)
+    tx_antenna_height_m: float = Field(default=9.0, gt=0)
+    rx_name: str = ""
+    rx_lat: float | None = Field(default=None, ge=-90.0, le=90.0)
+    rx_lon: float | None = Field(default=None, ge=-180.0, le=180.0)
+    rx_antenna_height_m: float = Field(default=9.0, gt=0)
+    freq_mhz: float = Field(default=919.875, gt=0)
+    tx_power_w: float = Field(default=0.6, gt=0)
+    tx_line_loss_db: float = Field(default=0.5, ge=0)
+    tx_antenna_gain_dbi: float = 10.0
+    rx_antenna_gain_dbi: float = 6.0
+    rx_line_loss_db: float = Field(default=0.5, ge=0)
+    rx_sensitivity_dbm: float | None = None
+    rx_sensitivity_uv: float | None = Field(default=0.30, gt=0)
+    reliability_pct: float = Field(default=70.0, gt=0, lt=100)
+    use_two_rays: bool = False
+    step_m: float = Field(default=10.0, gt=0)
+    tx_antenna_type: Literal["Omni", "Ellipse", "Cardio", "Yagi"] | None = None
+    tx_antenna_azimuth_deg: float = 0.0
+    tx_antenna_tilt_deg: float = 0.0
+    rx_antenna_type: Literal["Omni", "Ellipse", "Cardio", "Yagi"] | None = None
+    rx_antenna_azimuth_deg: float = 0.0
+    rx_antenna_tilt_deg: float = 0.0
+
+
+class LinkSaveIn(LinkCalcIn):
+    name: str = Field(..., min_length=1, max_length=200)
+    description: str = ""
+
+
+class CoverageJobIn(BaseModel):
+    name: str = Field(..., min_length=1, max_length=200)
+    description: str = ""
+    site_id: int | None = None
+    site_name: str = ""
+    lat: float | None = Field(default=None, ge=-90.0, le=90.0)
+    lon: float | None = Field(default=None, ge=-180.0, le=180.0)
+    antenna_height_m: float = Field(default=12.0, gt=0)
+    mobile_height_m: float = Field(default=3.0, gt=0)
+    freq_mhz: float = Field(default=919.875, gt=0)
+    tx_power_w: float = Field(default=1.0, gt=0)
+    tx_line_loss_db: float = Field(default=1.0, ge=0)
+    tx_antenna_gain_dbi: float = 12.0
+    rx_antenna_gain_dbi: float = 3.0
+    rx_line_loss_db: float = Field(default=0.5, ge=0)
+    weak_threshold_dbm: float = -117.46
+    strong_threshold_dbm: float = -107.46
+    reliability_pct: float = Field(default=70.0, gt=0, lt=100)
+    use_two_rays: bool = False
+    antenna_type: Literal["Omni", "Ellipse", "Cardio", "Yagi"] = "Omni"
+    antenna_azimuth_deg: float = 0.0
+    antenna_tilt_deg: float = 0.0
+    max_range_km: float = Field(default=25.0, gt=0, le=300.0)
+    resolution: Literal["rapida", "media", "alta"] = "rapida"
+    profile_step_m: float = Field(default=60.0, gt=0)
+    weak_color: str = "#ffff00"
+    strong_color: str = "#00ff00"
+    opacity: float = Field(default=0.55, ge=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def _check_thresholds(self) -> "CoverageJobIn":
+        if self.strong_threshold_dbm <= self.weak_threshold_dbm:
+            raise ValueError("strong_threshold_dbm deve ser estritamente maior que weak_threshold_dbm")
+        return self
+
+
+# ------------------------------------------------------------ Helpers
+def _serialize_link_result(res) -> dict[str, Any]:
+    e_dbuvm = field_strength_dbuvm(res.eirp_dbm, res.total_path_loss_db, res.freq_mhz)
+    profile_points = []
+    if res.fresnel is not None:
+        for p in res.fresnel.points:
+            profile_points.append({
+                "distance_m": round(p.distance_m, 2),
+                "terrain_m": round(p.terrain_m, 2),
+                "bulge_m": round(p.bulge_m, 3),
+                "los_height_m": round(p.los_height_m, 2),
+                "fresnel_radius_m": round(p.fresnel_radius_m, 2),
+                "clearance_m": round(p.clearance_m, 2),
+                "clearance_pct": None if not (p.clearance_pct == p.clearance_pct and abs(p.clearance_pct) < 1e9) else round(p.clearance_pct, 2),
+            })
+    return {
+        "distance_km": round(res.distance_km, 4),
+        "precision_m": round(res.precision_m, 2),
+        "freq_mhz": res.freq_mhz,
+        "azimuth_tx_tn": round(res.azimuth_tx_tn, 2),
+        "azimuth_rx_tn": round(res.azimuth_rx_tn, 2),
+        "tilt_tx_deg": round(res.tilt_tx_deg, 3),
+        "tilt_rx_deg": round(res.tilt_rx_deg, 3),
+        "ground_tx_m": round(res.ground_tx_m, 2),
+        "ground_rx_m": round(res.ground_rx_m, 2),
+        "tx_power_dbm": round(res.tx_power_dbm, 3),
+        "eirp_dbm": round(res.eirp_dbm, 3),
+        "eirp_w": round(res.eirp_w, 4),
+        "system_gain_db": round(res.system_gain_db, 3),
+        "fspl_db": round(res.fspl_db, 3),
+        "terrain_loss_db": round(res.terrain_loss_db, 3),
+        "statistical_loss_db": round(res.statistical_loss_db, 3),
+        "total_path_loss_db": round(res.total_path_loss_db, 3),
+        "received_dbm": round(res.received_dbm, 3),
+        "received_uv": round(res.received_uv, 6),
+        "field_strength_dbuvm": round(e_dbuvm, 3),
+        "rx_sensitivity_dbm": round(res.rx_sensitivity_dbm, 3),
+        "fade_margin_db": round(res.fade_margin_db, 3),
+        "reliability_pct": res.reliability_pct,
+        "use_two_rays": res.use_two_rays,
+        "two_ray_applied": res.two_ray_applied,
+        "los_clear": res.los_clear,
+        "fresnel60_clear": res.fresnel60_clear,
+        "fresnel100_clear": res.fresnel100_clear,
+        "min_clearance_m": round(res.min_clearance_m, 2),
+        "min_clearance_pct": round(res.min_clearance_pct, 2),
+        "worst_obstruction_distance_m": round(res.worst_obstruction_distance_m, 2),
+        "kwx": res.kwx,
+        "warnings": res.warnings,
+        "profile": profile_points,
+    }
+
+
+def create_app(
+    db_path: Path | str = DEFAULT_DB_PATH,
+    cache_dir: Path | str = DEFAULT_CACHE_DIR,
+    coverages_dir: Path | str | None = None,
+    offline: bool = False,
+    max_workers: int | None = None,
+    batch_delay_s: float = 0.0,
+) -> FastAPI:
+    db = Database(db_path=db_path, coverages_dir=coverages_dir)
+    dem = DemClient(cache_dir=cache_dir, offline=offline)
+    engine = ItmPropagationEngine(dem)
+    jobs: JobManager | None = None
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        nonlocal jobs
+        db.init_db()
+        jobs = JobManager(
+            db=db,
+            cache_dir=cache_dir,
+            offline=offline,
+            max_workers=max_workers,
+            batch_delay_s=batch_delay_s,
+        )
+        _app.state.db = db
+        _app.state.dem = dem
+        _app.state.jobs = jobs
+        try:
+            yield
+        finally:
+            if jobs is not None:
+                jobs.shutdown()
+
+    app = FastAPI(title="RadioPlan Local API", version="0.2.0", lifespan=lifespan)
+
+    def _get_jobs() -> JobManager:
+        if jobs is None:
+            raise HTTPException(status_code=503, detail="JobManager indisponível")
+        return jobs
+
+    # ------------------------------------------------------------ Health & Coords
+    @app.get("/api/health")
+    def health() -> dict[str, Any]:
+        cdir = Path(cache_dir)
+        tifs = list(cdir.glob("*.tif")) if cdir.exists() else []
+        oceans = list(cdir.glob("*.ocean")) if cdir.exists() else []
+        total_bytes = sum(p.stat().st_size for p in tifs)
+        return {
+            "status": "ok",
+            "version": "0.2.0",
+            "dem_cache": {
+                "path": str(cdir),
+                "tiles_tif": len(tifs),
+                "tiles_ocean": len(oceans),
+                "size_mb": round(total_bytes / (1024 * 1024), 2),
+                "offline": offline,
+            },
+            "db": db.pragmas(),
+        }
+
+    @app.get("/api/coords/parse")
+    def coords_parse(q: str = Query(..., min_length=1)) -> dict[str, Any]:
+        try:
+            return parse_coordinate(q)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    # ------------------------------------------------------------ Sites
+    @app.get("/api/sites")
+    def list_sites(q: str | None = None, group: str | None = None) -> list[dict[str, Any]]:
+        return db.list_sites(q=q, group=group)
+
+    @app.post("/api/sites", status_code=201)
+    def create_site(body: SiteIn) -> dict[str, Any]:
+        data = body.model_dump()
+        if data["elevation_m"] is None and body.auto_elevation:
+            try:
+                data["elevation_m"] = round(dem.elevation(body.lat, body.lon), 2)
+            except DemError as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return db.create_site(data)
+
+    @app.get("/api/sites/export-csv")
+    def export_sites(
+        format: CsvFormat = Query(default="extended"),
+        q: str | None = None,
+        group: str | None = None,
+    ) -> PlainTextResponse:
+        sites = db.list_sites(q=q, group=group)
+        content = export_sites_csv(sites, fmt=format)
+        return PlainTextResponse(
+            content=content,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="sites_{format}.csv"'},
+        )
+
+    @app.post("/api/sites/import-csv")
+    async def import_sites_csv(
+        request: Request,
+        file: UploadFile | None = File(default=None),
+        on_duplicate: Literal["skip", "update"] = Query(default="skip"),
+        auto_elevation: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        if file is not None:
+            raw = await file.read()
+        else:
+            raw = await request.body()
+        if not raw or not raw.strip():
+            raise HTTPException(status_code=422, detail="CSV vazio")
+        text = decode_csv_bytes(raw)
+        try:
+            detected, rows, errors = parse_sites_csv(text)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        imported = 0
+        updated = 0
+        skipped = 0
+        for row in rows:
+            if row["elevation_m"] is None and auto_elevation:
+                try:
+                    row["elevation_m"] = round(dem.elevation(row["lat"], row["lon"]), 2)
+                except DemError:
+                    pass
+            existing = db.get_site_by_name_ci(row["name"])
+            if existing:
+                if on_duplicate == "update":
+                    db.update_site(existing["id"], row)
+                    updated += 1
+                else:
+                    skipped += 1
+            else:
+                db.create_site(row)
+                imported += 1
+
+        return {
+            "format": detected,
+            "imported": imported,
+            "updated": updated,
+            "skipped": skipped,
+            "errors": errors,
+        }
+
+    @app.get("/api/sites/{site_id}")
+    def get_site(site_id: int) -> dict[str, Any]:
+        site = db.get_site(site_id)
+        if not site:
+            raise HTTPException(status_code=404, detail="site não encontrado")
+        return site
+
+    @app.put("/api/sites/{site_id}")
+    def update_site(site_id: int, body: SiteUpdate) -> dict[str, Any]:
+        data = body.model_dump(exclude_unset=True)
+        site = db.update_site(site_id, data)
+        if not site:
+            raise HTTPException(status_code=404, detail="site não encontrado")
+        return site
+
+    @app.delete("/api/sites/{site_id}")
+    def delete_site(site_id: int) -> dict[str, Any]:
+        if not db.delete_site(site_id):
+            raise HTTPException(status_code=404, detail="site não encontrado")
+        return {"deleted": True, "id": site_id}
+
+    @app.post("/api/sites/{site_id}/set-home")
+    def set_home(site_id: int) -> dict[str, Any]:
+        site = db.set_home(site_id)
+        if not site:
+            raise HTTPException(status_code=404, detail="site não encontrado")
+        return site
+
+    # ------------------------------------------------------------ Presets
+    @app.get("/api/presets")
+    def list_presets() -> list[dict[str, Any]]:
+        return db.list_presets()
+
+    @app.post("/api/presets", status_code=201)
+    def create_preset(body: PresetIn) -> dict[str, Any]:
+        try:
+            return db.create_preset(body.model_dump())
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(status_code=409, detail="já existe preset com esse nome") from exc
+
+    @app.put("/api/presets/{preset_id}")
+    def update_preset(preset_id: int, body: PresetUpdate) -> dict[str, Any]:
+        try:
+            preset = db.update_preset(preset_id, body.model_dump(exclude_unset=True))
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(status_code=409, detail="já existe preset com esse nome") from exc
+        if not preset:
+            raise HTTPException(status_code=404, detail="preset não encontrado")
+        return preset
+
+    @app.delete("/api/presets/{preset_id}")
+    def delete_preset(preset_id: int) -> dict[str, Any]:
+        if not db.delete_preset(preset_id):
+            raise HTTPException(status_code=404, detail="preset não encontrado")
+        return {"deleted": True, "id": preset_id}
+
+    # ------------------------------------------------------------ Links
+    def _resolve_link_endpoints(body: LinkCalcIn) -> tuple[Site, Site, dict[str, Any]]:
+        tx_lat, tx_lon, tx_name = body.tx_lat, body.tx_lon, body.tx_name
+        rx_lat, rx_lon, rx_name = body.rx_lat, body.rx_lon, body.rx_name
+        if body.tx_site_id is not None:
+            s = db.get_site(body.tx_site_id)
+            if not s:
+                raise HTTPException(status_code=404, detail="tx_site_id não encontrado")
+            tx_lat, tx_lon = s["lat"], s["lon"]
+            tx_name = tx_name or s["name"]
+        if body.rx_site_id is not None:
+            s = db.get_site(body.rx_site_id)
+            if not s:
+                raise HTTPException(status_code=404, detail="rx_site_id não encontrado")
+            rx_lat, rx_lon = s["lat"], s["lon"]
+            rx_name = rx_name or s["name"]
+        if tx_lat is None or tx_lon is None or rx_lat is None or rx_lon is None:
+            raise HTTPException(status_code=422, detail="informe tx_site_id/rx_site_id ou coordenadas lat/lon")
+        tx = Site(tx_lat, tx_lon, body.tx_antenna_height_m, name=tx_name)
+        rx = Site(rx_lat, rx_lon, body.rx_antenna_height_m, name=rx_name)
+        meta = {
+            "tx_lat": tx_lat, "tx_lon": tx_lon, "tx_name": tx_name,
+            "rx_lat": rx_lat, "rx_lon": rx_lon, "rx_name": rx_name,
+        }
+        return tx, rx, meta
+
+    def _run_link(body: LinkCalcIn) -> tuple[dict[str, Any], dict[str, Any]]:
+        tx, rx, meta = _resolve_link_endpoints(body)
+        tx_pat = (
+            make_antenna(body.tx_antenna_type, azimuth_deg=body.tx_antenna_azimuth_deg, tilt_deg=body.tx_antenna_tilt_deg)
+            if body.tx_antenna_type else None
+        )
+        rx_pat = (
+            make_antenna(body.rx_antenna_type, azimuth_deg=body.rx_antenna_azimuth_deg, tilt_deg=body.rx_antenna_tilt_deg)
+            if body.rx_antenna_type else None
+        )
+        sens_dbm = body.rx_sensitivity_dbm
+        if sens_dbm is None:
+            if body.rx_sensitivity_uv is None:
+                raise HTTPException(status_code=422, detail="informe rx_sensitivity_dbm ou rx_sensitivity_uv")
+            sens_dbm = uv_to_dbm(body.rx_sensitivity_uv)
+        lp = LinkParams(
+            freq_mhz=body.freq_mhz,
+            tx_power_w=body.tx_power_w,
+            tx_line_loss_db=body.tx_line_loss_db,
+            tx_antenna_gain_dbi=body.tx_antenna_gain_dbi,
+            rx_antenna_gain_dbi=body.rx_antenna_gain_dbi,
+            rx_line_loss_db=body.rx_line_loss_db,
+            rx_sensitivity_dbm=sens_dbm,
+            rx_sensitivity_uv=None,
+            reliability_pct=body.reliability_pct,
+            use_two_rays=body.use_two_rays,
+            step_m=body.step_m,
+            tx_pattern=tx_pat,
+            rx_pattern=rx_pat,
+        )
+        try:
+            res = engine.compute_link(tx, rx, lp)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except DemError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return _serialize_link_result(res), meta
+
+    @app.post("/api/links/calculate")
+    def calculate_link(body: LinkCalcIn) -> dict[str, Any]:
+        result, meta = _run_link(body)
+        return {**meta, "result": result}
+
+    @app.get("/api/links")
+    def list_links(
+        q: str | None = None,
+        freq_min: float | None = None,
+        freq_max: float | None = None,
+    ) -> list[dict[str, Any]]:
+        return db.list_links(q=q, freq_min=freq_min, freq_max=freq_max)
+
+    @app.post("/api/links", status_code=201)
+    def create_link(body: LinkSaveIn) -> dict[str, Any]:
+        result, meta = _run_link(body)
+        # salva resumo sem repetir centenas de pontos de perfil no banco
+        summary = {k: v for k, v in result.items() if k != "profile"}
+        return db.create_link({
+            "name": body.name,
+            "description": body.description,
+            "tx_site_id": body.tx_site_id,
+            "rx_site_id": body.rx_site_id,
+            "tx_name": meta["tx_name"],
+            "tx_lat": meta["tx_lat"],
+            "tx_lon": meta["tx_lon"],
+            "tx_antenna_height_m": body.tx_antenna_height_m,
+            "rx_name": meta["rx_name"],
+            "rx_lat": meta["rx_lat"],
+            "rx_lon": meta["rx_lon"],
+            "rx_antenna_height_m": body.rx_antenna_height_m,
+            "freq_mhz": body.freq_mhz,
+            "params": body.model_dump(),
+            "result": summary,
+        })
+
+    @app.get("/api/links/{link_id}")
+    def get_link(link_id: int) -> dict[str, Any]:
+        link = db.get_link(link_id)
+        if not link:
+            raise HTTPException(status_code=404, detail="enlace não encontrado")
+        return link
+
+    @app.put("/api/links/{link_id}")
+    def update_link(link_id: int, body: LinkSaveIn) -> dict[str, Any]:
+        if not db.get_link(link_id):
+            raise HTTPException(status_code=404, detail="enlace não encontrado")
+        result, meta = _run_link(body)
+        summary = {k: v for k, v in result.items() if k != "profile"}
+        updated = db.update_link(link_id, {
+            "name": body.name,
+            "description": body.description,
+            "tx_site_id": body.tx_site_id,
+            "rx_site_id": body.rx_site_id,
+            "tx_name": meta["tx_name"],
+            "tx_lat": meta["tx_lat"],
+            "tx_lon": meta["tx_lon"],
+            "tx_antenna_height_m": body.tx_antenna_height_m,
+            "rx_name": meta["rx_name"],
+            "rx_lat": meta["rx_lat"],
+            "rx_lon": meta["rx_lon"],
+            "rx_antenna_height_m": body.rx_antenna_height_m,
+            "freq_mhz": body.freq_mhz,
+            "params": body.model_dump(),
+            "result": summary,
+        })
+        assert updated is not None
+        return updated
+
+    @app.delete("/api/links/{link_id}")
+    def delete_link(link_id: int) -> dict[str, Any]:
+        if not db.delete_link(link_id):
+            raise HTTPException(status_code=404, detail="enlace não encontrado")
+        return {"deleted": True, "id": link_id}
+
+    # ------------------------------------------------------------ Coverages & Jobs
+    @app.post("/api/coverages/jobs", status_code=202)
+    def create_coverage_job(body: CoverageJobIn) -> dict[str, Any]:
+        if body.resolution not in RESOLUTION_PRESETS:
+            raise HTTPException(status_code=422, detail="resolução inválida")
+        lat, lon, site_name = body.lat, body.lon, body.site_name
+        if body.site_id is not None:
+            s = db.get_site(body.site_id)
+            if not s:
+                raise HTTPException(status_code=404, detail="site_id não encontrado")
+            lat, lon = s["lat"], s["lon"]
+            site_name = site_name or s["name"]
+        if lat is None or lon is None:
+            raise HTTPException(status_code=422, detail="informe site_id ou lat/lon")
+        req_dict = body.model_dump()
+        req_dict["lat"] = lat
+        req_dict["lon"] = lon
+        req_dict["site_name"] = site_name
+        job = _get_jobs().submit(req_dict)
+        return job.to_dict()
+
+    @app.get("/api/coverages/jobs/{job_id}")
+    def get_coverage_job(job_id: str) -> dict[str, Any]:
+        st = _get_jobs().get(job_id)
+        if not st:
+            raise HTTPException(status_code=404, detail="job não encontrado")
+        return st
+
+    @app.post("/api/coverages/jobs/{job_id}/cancel")
+    def cancel_coverage_job(job_id: str) -> dict[str, Any]:
+        st = _get_jobs().cancel(job_id)
+        if not st:
+            raise HTTPException(status_code=404, detail="job não encontrado")
+        return st
+
+    @app.get("/api/coverages")
+    def list_coverages() -> list[dict[str, Any]]:
+        return db.list_coverages()
+
+    @app.get("/api/coverages/{coverage_id}")
+    def get_coverage(coverage_id: int) -> dict[str, Any]:
+        cov = db.get_coverage(coverage_id)
+        if not cov:
+            raise HTTPException(status_code=404, detail="cobertura não encontrada")
+        return cov
+
+    @app.delete("/api/coverages/{coverage_id}")
+    def delete_coverage(coverage_id: int) -> dict[str, Any]:
+        if not db.delete_coverage(coverage_id):
+            raise HTTPException(status_code=404, detail="cobertura não encontrada")
+        return {"deleted": True, "id": coverage_id}
+
+    def _safe_coverage_file(coverage_id: int, field_name: str) -> Path:
+        cov = db.get_coverage(coverage_id)
+        if not cov:
+            raise HTTPException(status_code=404, detail="cobertura não encontrada")
+        try:
+            p = db.resolve_coverage_file(cov[field_name])
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not p.exists() or not p.is_file():
+            raise HTTPException(status_code=404, detail="arquivo da cobertura não encontrado")
+        return p
+
+    @app.get("/api/coverages/{coverage_id}/overlay.png")
+    def get_coverage_overlay(coverage_id: int) -> FileResponse:
+        p = _safe_coverage_file(coverage_id, "overlay_relpath")
+        return FileResponse(str(p), media_type="image/png")
+
+    @app.get("/api/coverages/{coverage_id}/export.kmz")
+    def get_coverage_kmz(coverage_id: int) -> FileResponse:
+        p = _safe_coverage_file(coverage_id, "kmz_relpath")
+        return FileResponse(
+            str(p),
+            media_type="application/vnd.google-earth.kmz",
+            filename=f"cobertura_{coverage_id}.kmz",
+        )
+
+    @app.get("/api/coverages/{coverage_id}/sample")
+    def get_coverage_sample(
+        coverage_id: int,
+        lat: float = Query(..., ge=-90.0, le=90.0),
+        lon: float = Query(..., ge=-180.0, le=180.0),
+    ) -> dict[str, Any]:
+        p = _safe_coverage_file(coverage_id, "grid_relpath")
+        return sample_coverage(p, lat, lon)
+
+    return app
+
+
+app = create_app()

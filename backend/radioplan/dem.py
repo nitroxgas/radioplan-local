@@ -174,19 +174,28 @@ class DemClient:
 
     @staticmethod
     def _read_tif(path: Path, lat_idx: int, lon_idx: int) -> _Tile:
-        with tifffile.TiffFile(str(path)) as tf:
-            page = tf.pages[0]
-            arr = page.asarray()
-            sc = page.tags.get("ModelPixelScaleTag")
-            tp = page.tags.get("ModelTiepointTag")
-            nd_tag = page.tags.get("GDAL_NODATA")
-            scale = tuple(sc.value) if sc is not None else None
-            tie = tuple(tp.value) if tp is not None else None
-            nodata = str(nd_tag.value) if nd_tag is not None else None
+        try:
+            with tifffile.TiffFile(str(path)) as tf:
+                if len(tf.pages) == 0:
+                    raise DemError(f"tile corrompido (sem páginas): {path.name}")
+                page = tf.pages[0]
+                arr = page.asarray()
+                sc = page.tags.get("ModelPixelScaleTag")
+                tp = page.tags.get("ModelTiepointTag")
+                nd_tag = page.tags.get("GDAL_NODATA")
+                scale = tuple(sc.value) if sc is not None else None
+                tie = tuple(tp.value) if tp is not None else None
+                nodata = str(nd_tag.value) if nd_tag is not None else None
+        except DemError:
+            raise
+        except Exception as exc:
+            raise DemError(f"tile corrompido {path.name}: {exc}") from exc
         arr = np.array(arr, dtype=np.float64)
         if arr.ndim == 3:
             arr = arr[..., 0]
-        if scale is not None and tie is not None:
+        if arr.ndim != 2 or arr.size == 0:
+            raise DemError(f"tile corrompido (dimensões inválidas {arr.shape}): {path.name}")
+        if scale is not None and tie is not None and len(scale) >= 2 and len(tie) >= 5:
             dlon, dlat = float(scale[0]), float(scale[1])
             left = float(tie[3]) - float(tie[0]) * dlon
             top = float(tie[4]) + float(tie[1]) * dlat
@@ -202,6 +211,8 @@ class DemClient:
             except ValueError:
                 pass
         if bad.any():
+            if bad.all():
+                raise DemError(f"tile {path.name} contém 100% nodata")
             arr = _fill_nodata(arr, bad)
         return _Tile(arr, top, left, dlat, dlon)
 
@@ -273,12 +284,12 @@ class DemClient:
 
 
 def _fill_nodata(arr: np.ndarray, bad: np.ndarray) -> np.ndarray:
-    """Substitui nodata pela média dos vizinhos válidos (iterativo); média global se isolado."""
-    out = arr.copy()
+    """Substitui nodata pela média dos vizinhos válidos adjacentes (sem wrap nas bordas)."""
     if bad.all():
-        out[:] = 0.0
-        return out
+        raise DemError("tile contém 100% nodata")
+    out = arr.copy()
     remaining = bad.copy()
+    rows, cols = out.shape
     for _ in range(256):
         if not remaining.any():
             break
@@ -287,9 +298,16 @@ def _fill_nodata(arr: np.ndarray, bad: np.ndarray) -> np.ndarray:
         valid = ~remaining
         base_v = np.where(valid, out, 0.0)
         base_m = valid.astype(float)
-        for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-            acc += np.roll(base_v, (dr, dc), axis=(0, 1))
-            cnt += np.roll(base_m, (dr, dc), axis=(0, 1))
+        if rows > 1:
+            acc[1:, :] += base_v[:-1, :]
+            cnt[1:, :] += base_m[:-1, :]
+            acc[:-1, :] += base_v[1:, :]
+            cnt[:-1, :] += base_m[1:, :]
+        if cols > 1:
+            acc[:, 1:] += base_v[:, :-1]
+            cnt[:, 1:] += base_m[:, :-1]
+            acc[:, :-1] += base_v[:, 1:]
+            cnt[:, :-1] += base_m[:, 1:]
         fillable = remaining & (cnt > 0)
         if not fillable.any():
             break

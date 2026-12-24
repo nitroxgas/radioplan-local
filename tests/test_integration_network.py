@@ -120,3 +120,123 @@ def test_integracao_copdem_cache_oceano_e_calibracao(tmp_path, capsys):
         assert res.system_gain_db == pytest.approx(ref["System gain"], abs=0.02)
     else:
         print("\nNota: arquivo opcional de calibração ausente; verificação de referência ignorada.")
+
+
+SITES_CSV_REF = Path(__file__).resolve().parents[2] / "dados-referencia" / "sites.csv"
+
+
+def test_cobertura_rapida_florianopolis(tmp_path):
+    import io
+    import time
+    import xml.etree.ElementTree as ET
+    import zipfile
+    from fastapi.testclient import TestClient
+    from PIL import Image
+    from radioplan.api import create_app
+
+    app = create_app(
+        db_path=tmp_path / "radioplan.db",
+        cache_dir=DEFAULT_CACHE_DIR,
+        coverages_dir=tmp_path / "coverages",
+        offline=False,
+    )
+    t0 = time.perf_counter()
+    with TestClient(app) as client:
+        r = client.post("/api/coverages/jobs", json={
+            "name": "Morro das Almas — 919,875 MHz",
+            "site_name": "Morro das Almas",
+            "lat": TX.lat,
+            "lon": TX.lon,
+            "antenna_height_m": 12.0,
+            "mobile_height_m": 3.0,
+            "freq_mhz": 919.875,
+            "tx_power_w": 0.6,
+            "tx_line_loss_db": 0.5,
+            "tx_antenna_gain_dbi": 10.0,
+            "rx_antenna_gain_dbi": 6.0,
+            "rx_line_loss_db": 0.5,
+            "weak_threshold_dbm": -117.46,
+            "strong_threshold_dbm": -107.46,
+            "max_range_km": 15.0,
+            "resolution": "rapida",
+            "profile_step_m": 60.0,
+        })
+        assert r.status_code == 202
+        job_id = r.json()["job_id"]
+        deadline = time.time() + 120.0
+        st = {}
+        while time.time() < deadline:
+            st = client.get(f"/api/coverages/jobs/{job_id}").json()
+            if st["status"] in ("completed", "failed", "cancelled"):
+                break
+            time.sleep(0.1)
+        elapsed = time.perf_counter() - t0
+        assert st["status"] == "completed", st
+        cov_id = st["coverage_id"]
+        cov = client.get(f"/api/coverages/{cov_id}").json()
+        assert cov["total_area_km2"] > 0
+        assert cov["total_area_km2"] == pytest.approx(cov["weak_area_km2"] + cov["strong_area_km2"], abs=1e-3)
+
+        png_r = client.get(f"/api/coverages/{cov_id}/overlay.png")
+        assert png_r.status_code == 200
+        with Image.open(io.BytesIO(png_r.content)) as im:
+            assert im.mode == "RGBA"
+            png_size = im.size
+
+        kmz_r = client.get(f"/api/coverages/{cov_id}/export.kmz")
+        assert kmz_r.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(kmz_r.content), "r") as zf:
+            assert {"doc.kml", "overlay.png"} <= set(zf.namelist())
+            ET.fromstring(zf.read("doc.kml"))
+
+        smp_rx = client.get(f"/api/coverages/{cov_id}/sample", params={"lat": RX.lat, "lon": RX.lon}).json()
+        assert smp_rx["out_of_bounds"] is False and smp_rx["received_dbm"] is not None
+        smp_out = client.get(f"/api/coverages/{cov_id}/sample", params={"lat": -20.0, "lon": -48.0}).json()
+        assert smp_out["out_of_bounds"] is True and smp_out["received_dbm"] is None
+
+        print(
+            f"\nCobertura rápida Florianópolis (Morro das Almas, 15 km): {elapsed:.2f} s | "
+            f"PNG {png_size[0]}x{png_size[1]} ({len(png_r.content)} B) | KMZ ({len(kmz_r.content)} B) | "
+            f"áreas: fraco={cov['weak_area_km2']:.2f} km², forte={cov['strong_area_km2']:.2f} km², "
+            f"total={cov['total_area_km2']:.2f} km²"
+        )
+        print(
+            f"Sample BitDevsBase: {smp_rx['received_dbm']} dBm / {smp_rx['received_uv']} uV / "
+            f"{smp_rx['field_strength_dbuvm']} dBuV/m (faixa={smp_rx['band']})"
+        )
+
+
+def test_importacao_opcional_sites_csv(tmp_path):
+    from fastapi.testclient import TestClient
+    from radioplan.api import create_app
+
+    if not SITES_CSV_REF.exists():
+        pytest.skip("dados-referencia/sites.csv ausente")
+
+    raw = SITES_CSV_REF.read_bytes()
+    app = create_app(
+        db_path=tmp_path / "radioplan.db",
+        cache_dir=DEFAULT_CACHE_DIR,
+        coverages_dir=tmp_path / "coverages",
+        offline=True,
+    )
+    with TestClient(app) as client:
+        r1 = client.post(
+            "/api/sites/import-csv?on_duplicate=skip",
+            files={"file": ("sites.csv", raw, "text/csv")},
+        )
+        assert r1.status_code == 200
+        d1 = r1.json()
+        assert d1["format"] == "rmo_semicolon"
+        assert d1["errors"] == []
+        assert d1["imported"] >= 20
+        r2 = client.post(
+            "/api/sites/import-csv?on_duplicate=skip",
+            files={"file": ("sites.csv", raw, "text/csv")},
+        )
+        d2 = r2.json()
+        assert d2["imported"] == 0 and d2["skipped"] == d1["imported"]
+        print(
+            f"\nImportação sites.csv: formato={d1['format']}, importados={d1['imported']}, "
+            f"erros={len(d1['errors'])}, reimport skip={d2['skipped']}"
+        )

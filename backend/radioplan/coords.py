@@ -380,3 +380,163 @@ def tilt_deg(h_from_asl_m: float, h_to_asl_m: float, distance_m: float, k: float
         return 0.0
     drop = distance_m**2 / (2.0 * k * EARTH_RADIUS_M)
     return math.degrees(math.atan2(h_to_asl_m - h_from_asl_m - drop, distance_m))
+
+
+# ---------------------------------------------------------------- Parser multi-formato
+import re as _re
+
+_RE_QRA = _re.compile(r"^[A-Ra-r]{2}\d{2}(?:[A-Xa-x]{2}(?:\d{2})?)?$")
+_RE_UTM_RMO = _re.compile(
+    r"^(\d{1,2})\s*([C-HJ-NP-Xc-hj-np-x])\s+[Ee]?(\d+(?:[.,]\d+)?)\s+([NSns])(\d+(?:[.,]\d+)?)$"
+)
+_RE_UTM_STD = _re.compile(
+    r"^(\d{1,2})\s*([C-HJ-NP-Xc-hj-np-x])\s+(\d+(?:[.,]\d+)?)\s+(\d+(?:[.,]\d+)?)$"
+)
+_RE_DMS_PART = _re.compile(
+    r"""^([+-])?\s*(\d{1,3})\s*[°ºd]\s*(\d{1,2})\s*['’m′]\s*(\d{1,2}(?:[.,]\d+)?)?\s*(?:["”s″])?\s*([NSEWOnselwo])?$"""
+)
+_RE_DEC_PART = _re.compile(r"^([+-]?\d{1,3}(?:\.\d+)?)\s*([NSEWOnselwo])?$")
+
+
+def _format_all_coords(lat: float, lon: float, input_format: str) -> dict:
+    if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+        raise ValueError("lat/lon fora do intervalo válido")
+    dms_lat = decimal_to_dms(lat, "lat")
+    dms_lon = decimal_to_dms(lon, "lon")
+    qra6 = latlon_to_qra(lat, lon, 6)
+    qra8 = latlon_to_qra(lat, lon, 8)
+    utm_dict = None
+    if -80.0 <= lat <= 84.0:
+        u = latlon_to_utm(lat, lon)
+        utm_dict = {
+            "zone": u.zone,
+            "hemisphere": u.hemisphere,
+            "mgrs_band": u.mgrs_band,
+            "easting": round(u.easting, 2),
+            "northing": round(u.northing, 2),
+            "formatted": str(u),
+        }
+    return {
+        "input_format": input_format,
+        "lat": round(lat, 8),
+        "lon": round(lon, 8),
+        "dms": {
+            "lat": str(dms_lat),
+            "lon": str(dms_lon),
+            "formatted": f"{dms_lat}, {dms_lon}",
+        },
+        "qra": {
+            "qra6": qra6,
+            "qra8": qra8,
+        },
+        "utm": utm_dict,
+    }
+
+
+def _parse_dms_token(tok: str, expected_axis: str) -> float:
+    m = _RE_DMS_PART.match(tok.strip())
+    if not m:
+        raise ValueError(f"DMS inválido: {tok}")
+    sign_str, deg_s, min_s, sec_s, hemi = m.groups()
+    deg = int(deg_s)
+    minutes = int(min_s)
+    seconds = float((sec_s or "0").replace(",", "."))
+    if minutes >= 60 or seconds >= 60:
+        raise ValueError("minutos/segundos fora do intervalo")
+    sign = -1 if sign_str == "-" else None
+    if hemi:
+        h = hemi.upper()
+        if expected_axis == "lat" and h not in ("N", "S"):
+            raise ValueError(f"hemisfério incompatível com latitude: {h}")
+        if expected_axis == "lon" and h not in ("E", "W", "O", "L"):
+            raise ValueError(f"hemisfério incompatível com longitude: {h}")
+    return dms_to_decimal(deg, minutes, seconds, hemisphere=hemi, sign=sign)
+
+
+def parse_coordinate(q: str) -> dict:
+    """Interpreta coordenada em Decimal, DMS, QRA (Maidenhead) ou UTM (WGS84).
+
+    Devolve dicionário com os 4 formatos padronizados; levanta ValueError se inválido.
+    """
+    raw = (q or "").strip()
+    if not raw:
+        raise ValueError("coordenada vazia")
+
+    # 1) QRA / Maidenhead
+    if _RE_QRA.match(raw):
+        lat, lon = qra_to_latlon(raw)
+        return _format_all_coords(lat, lon, "qra")
+
+    # 2) UTM formato Radio Mobile Online: "22J E750352 S6944808"
+    m = _RE_UTM_RMO.match(raw)
+    if m:
+        zone_s, _band, e_s, hemi_s, n_s = m.groups()
+        lat, lon = utm_to_latlon(int(zone_s), hemi_s.upper(), float(e_s.replace(",", ".")), float(n_s.replace(",", ".")))
+        return _format_all_coords(lat, lon, "utm")
+
+    # 3) UTM padrão: "22S 750352 6944808" ou "22J 750352 6944808"
+    m = _RE_UTM_STD.match(raw)
+    if m:
+        zone_s, letter, e_s, n_s = m.groups()
+        ch = letter.upper()
+        if ch in ("N", "S"):
+            hemi = ch
+        else:
+            hemi = "S" if ch < "N" else "N"
+        lat, lon = utm_to_latlon(int(zone_s), hemi, float(e_s.replace(",", ".")), float(n_s.replace(",", ".")))
+        return _format_all_coords(lat, lon, "utm")
+
+    # 4) DMS (contém símbolo de grau ou aspas)
+    if any(sym in raw for sym in ("°", "º", "'", "’", "′")):
+        if "," in raw and not _re.search(r"\d,\d", raw):
+            parts = [p.strip() for p in raw.split(",", 1)]
+        elif ";" in raw:
+            parts = [p.strip() for p in raw.split(";", 1)]
+        else:
+            # separa após hemisfério ou aspas de segundos
+            m2 = _re.match(r"""^(.+?(?:["”″]|[NSns]))\s+(.+)$""", raw)
+            if not m2:
+                raise ValueError(f"formato DMS não reconhecido: {raw}")
+            parts = [m2.group(1).strip(), m2.group(2).strip()]
+        if len(parts) != 2:
+            raise ValueError(f"formato DMS inválido: {raw}")
+        lat = _parse_dms_token(parts[0], "lat")
+        lon = _parse_dms_token(parts[1], "lon")
+        return _format_all_coords(lat, lon, "dms")
+
+    # 5) Decimal: "lat, lon" ou "lat; lon" ou "lat lon"
+    if ";" in raw:
+        parts = [p.strip().replace(",", ".") for p in raw.split(";")]
+    elif "," in raw:
+        parts = [p.strip() for p in raw.split(",")]
+    else:
+        parts = raw.split()
+        # caso "27.5 S 48.4 W" (4 tokens)
+        if len(parts) == 4 and parts[1].isalpha() and parts[3].isalpha():
+            parts = [f"{parts[0]} {parts[1]}", f"{parts[2]} {parts[3]}"]
+    if len(parts) != 2:
+        raise ValueError(f"formato de coordenada não reconhecido: {raw}")
+
+    m_lat = _RE_DEC_PART.match(parts[0])
+    m_lon = _RE_DEC_PART.match(parts[1])
+    if not m_lat or not m_lon:
+        raise ValueError(f"coordenada decimal inválida: {raw}")
+    lat = float(m_lat.group(1))
+    lon = float(m_lon.group(1))
+    if m_lat.group(2):
+        h = m_lat.group(2).upper()
+        if h == "S":
+            lat = -abs(lat)
+        elif h == "N":
+            lat = abs(lat)
+        else:
+            raise ValueError(f"hemisfério inválido para latitude: {h}")
+    if m_lon.group(2):
+        h = m_lon.group(2).upper()
+        if h in ("W", "O"):
+            lon = -abs(lon)
+        elif h in ("E", "L"):
+            lon = abs(lon)
+        else:
+            raise ValueError(f"hemisfério inválido para longitude: {h}")
+    return _format_all_coords(lat, lon, "decimal")

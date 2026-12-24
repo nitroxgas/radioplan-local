@@ -1,10 +1,12 @@
 .venv/
+data/
 data/dem_cache/
 *.db
+*.db*
 *.sqlite*
+*.egg-info/
 __pycache__/
 .pytest_cache/
 .env
 *.tmp
 dados-referencia/
-*.egg-info/
