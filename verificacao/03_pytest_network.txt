@@ -1,0 +1,35 @@
+$ .venv/bin/pytest -v -m "network" -s
+============================= test session starts ==============================
+platform linux -- Python 3.13.5, pytest-9.2.0, pluggy-1.7.0 -- /workspace/radio-mobile-clone/app/.venv/bin/python3
+cachedir: .pytest_cache
+rootdir: /workspace/radio-mobile-clone/app
+configfile: pyproject.toml
+testpaths: tests
+collecting ... collected 44 items / 43 deselected / 1 selected
+
+tests/test_integration_network.py::test_integracao_copdem_cache_oceano_e_calibracao 
+1ª corrida: HTTP=1; Morro das Almas=441.4 m (ref 435.1); BitDevsBase=3.7 m (ref 10.0); ponto -27.45,-48.4=16.7 m
+tile oceânico Copernicus_DSM_COG_10_S28_00_W030_00_DEM: 404 -> .ocean gravado, elevação 0.0 m
+2ª corrida: HTTP=0
+
+Calibração — Radio link FMDA FLGW * (Morro das Almas -> BitDevsBase), two rays = True aplicado = False
+Métrica                 Radio Mobile   RadioPlan    Desvio
+Free space loss               107.05      107.08     +0.03
+Obstruction loss               35.91       43.24     +7.33
+Statistical loss                6.64        4.09     -2.55
+Total path loss               149.60      154.41     +4.81
+Received Signal dBm          -106.82     -111.63     -4.81
+Fade Margin                    10.64        5.81     -4.83
+EIRP W                          5.35        5.35     -0.00
+System gain                   160.24      160.23     -0.01
+Distance km                     5.86        5.86     +0.00
+Received Signal uV              1.02        0.59
+Ground TX m                    435.1       441.4
+Ground RX m                     10.0         3.7
+azimutes TN: TX 55.97 (ref 55.97) RX 235.95 (ref 235.95); tilt TX -4.29 RX 4.25; kwx=3; avisos=['kwx=3: parâmetro fora da faixa (aviso sério)']
+LoS livre=False, Fresnel 60% livre=False, pior clearance=-186.1% a 2009 m
+Nota: COP-DEM GLO-30 é DSM (inclui superfície/vegetação); Radio Mobile usa SRTM. Desvios de obstrução são esperados e documentados, não ajustados.
+PASSED
+
+======================= 1 passed, 43 deselected in 3.37s =======================
+rc=0

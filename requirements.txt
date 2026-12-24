@@ -1,0 +1,6 @@
+numpy==2.5.5
+tifffile==2026.12.12
+imagecodecs==2026.11.11
+itmlogic==1.2
+pytest==9.2.0
+-e .

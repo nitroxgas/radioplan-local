@@ -1,0 +1,13 @@
+$ .venv/bin/python -m radioplan.benchmark
+== RadioPlan Local — benchmark Marco 1 ==
+1 enlace (Morro das Almas -> BitDevsBase), cache quente, 20 repetições:
+  mediana 2.40 ms | mín 2.29 ms | máx 122.22 ms | meta < 200 ms: OK
+  distância 5.858 km, passo 10.00 m, perda total 154.41 dB, HTTP nesta fase offline: 0
+grade radial 360 x 150 = 54000 enlaces, raio 25 km, passo de perfil 30 m
+  amostra de 10 radiais: 2.73 s -> projeção single-core 98.3 s
+  paralelo (8 processos, inclui inicialização): 13.80 s, enlaces calculados 54000/54000
+  single-core: 94.26 s, enlaces calculados 54000/54000
+  custo médio por enlace (single-core): 1.75 ms
+== Recomendação para o Marco 2 ==
+  grade leva 13.8 s em paralelo: rodar cobertura como tarefa em segundo plano com progresso, não dentro da requisição HTTP.
+rc=0
