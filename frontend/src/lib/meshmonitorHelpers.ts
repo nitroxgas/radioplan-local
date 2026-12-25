@@ -62,6 +62,11 @@ export function protectedFieldsFromLink(link: MeshMonitorLinkRecord | null | und
   return out;
 }
 
+export function ignoreReasonNeedsCoordinates(reason: string): boolean {
+  const r = reason.toLowerCase();
+  return r.includes("sem posição gps") || r.includes("(0,0)") || r.includes("fora da faixa");
+}
+
 export function formatUnixSecondsLocal(ts: number | null | undefined): string {
   if (!ts || !Number.isFinite(ts)) return "—";
   try {

@@ -304,6 +304,13 @@ CREATE TABLE IF NOT EXISTS meshmonitor_status (
     last_counts_json TEXT
 );
 
+CREATE TABLE IF NOT EXISTS meshmonitor_force_include (
+    source_id TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (source_id, node_id)
+);
+
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     username TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -1557,6 +1564,59 @@ class Database:
                 (site_id,),
             ).fetchone()
         return self._row_to_mm_link(row) if row else None
+
+    def list_meshmonitor_force_include(self, source_id: str | None = None) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            if source_id is not None:
+                rows = conn.execute(
+                    """
+                    SELECT source_id, node_id, created_at
+                    FROM meshmonitor_force_include
+                    WHERE source_id = ?
+                    ORDER BY node_id
+                    """,
+                    (source_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT source_id, node_id, created_at
+                    FROM meshmonitor_force_include
+                    ORDER BY source_id, node_id
+                    """
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def add_meshmonitor_force_include(self, source_id: str, node_id: str) -> dict[str, Any]:
+        now = _now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO meshmonitor_force_include (source_id, node_id, created_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(source_id, node_id) DO NOTHING
+                """,
+                (source_id, node_id, now),
+            )
+            conn.commit()
+            row = conn.execute(
+                """
+                SELECT source_id, node_id, created_at
+                FROM meshmonitor_force_include
+                WHERE source_id = ? AND node_id = ?
+                """,
+                (source_id, node_id),
+            ).fetchone()
+        return dict(row)
+
+    def remove_meshmonitor_force_include(self, source_id: str, node_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM meshmonitor_force_include WHERE source_id = ? AND node_id = ?",
+                (source_id, node_id),
+            )
+            conn.commit()
+            return cur.rowcount > 0
 
     def list_meshmonitor_ignored(self, source_id: str | None = None) -> list[dict[str, Any]]:
         with self._connect() as conn:

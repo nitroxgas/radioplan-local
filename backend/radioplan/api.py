@@ -96,6 +96,7 @@ from .meshmonitor import (
     MeshMonitorSyncManager,
     TokenStore,
     validate_base_url,
+    validate_node_id,
     validate_source_id,
     validate_token,
 )
@@ -499,6 +500,23 @@ class MeshMonitorTokenIn(BaseModel):
 
 class MeshMonitorUnignoreIn(BaseModel):
     source_id: str | None = None
+
+
+class MeshMonitorForceIncludeIn(BaseModel):
+    node_id: str
+    source_id: str | None = None
+
+    @field_validator("node_id")
+    @classmethod
+    def _check_node_id(cls, v: str) -> str:
+        return validate_node_id(v)
+
+    @field_validator("source_id")
+    @classmethod
+    def _check_source_id(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        return validate_source_id(v)
 
 
 class MeshMonitorResetManualIn(BaseModel):
@@ -2547,6 +2565,44 @@ def create_app(
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
         return db.list_meshmonitor_links(source_id=source_id)
+
+    @app.get("/api/integrations/meshmonitor/force-include")
+    def mm_force_include_list(
+        source_id: str | None = None,
+        _admin: dict[str, Any] = Depends(_require_admin),
+    ) -> list[dict[str, Any]]:
+        if source_id is not None:
+            try:
+                source_id = validate_source_id(source_id)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+        else:
+            source_id = db.get_meshmonitor_config()["source_id"]
+        return db.list_meshmonitor_force_include(source_id=source_id)
+
+    @app.post("/api/integrations/meshmonitor/force-include")
+    def mm_force_include_add(
+        body: MeshMonitorForceIncludeIn,
+        _admin: dict[str, Any] = Depends(_require_admin),
+    ) -> dict[str, Any]:
+        source_id = body.source_id or db.get_meshmonitor_config()["source_id"]
+        return db.add_meshmonitor_force_include(source_id, body.node_id)
+
+    @app.delete("/api/integrations/meshmonitor/force-include/{node_id}")
+    def mm_force_include_remove(
+        node_id: str,
+        source_id: str | None = Query(default=None),
+        _admin: dict[str, Any] = Depends(_require_admin),
+    ) -> dict[str, Any]:
+        try:
+            clean_node = validate_node_id(node_id)
+            eff_source = validate_source_id(source_id) if source_id else db.get_meshmonitor_config()["source_id"]
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        removed = db.remove_meshmonitor_force_include(eff_source, clean_node)
+        if not removed:
+            raise HTTPException(status_code=404, detail="nó não está na lista de inclusão forçada")
+        return {"ok": True, "source_id": eff_source, "node_id": clean_node}
 
     @app.get("/api/integrations/meshmonitor/ignored")
     def mm_ignored(source_id: str | None = None, _admin: dict[str, Any] = Depends(_require_admin)) -> list[dict[str, Any]]:

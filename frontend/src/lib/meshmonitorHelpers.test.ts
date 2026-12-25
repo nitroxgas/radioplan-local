@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   filterPreviewItems,
   formatDiffSummary,
+  ignoreReasonNeedsCoordinates,
   protectedFieldsFromLink,
   tokenPlaceholder,
 } from "./meshmonitorHelpers.ts";
@@ -37,6 +38,17 @@ test("tokenPlaceholder nunca expõe segredo e indica fonte", () => {
   assert.equal(tokenPlaceholder(false, "none", null), "mm_v1_...");
   assert.equal(tokenPlaceholder(true, "env", "••••abcd"), "••••abcd configurado (env)");
   assert.equal(tokenPlaceholder(true, "file", "••••9999"), "••••9999 configurado (arquivo)");
+});
+
+test("ignoreReasonNeedsCoordinates reconhece falta de GPS", () => {
+  assert.equal(ignoreReasonNeedsCoordinates("sem posição GPS"), true);
+  assert.equal(
+    ignoreReasonNeedsCoordinates(
+      "sem posição GPS — inclusão forçada ativa, mas o nó não pode ser plotado sem coordenadas válidas"
+    ),
+    true
+  );
+  assert.equal(ignoreReasonNeedsCoordinates("nó móvel"), false);
 });
 
 test("protectedFieldsFromLink inclui elevation (D-4)", () => {

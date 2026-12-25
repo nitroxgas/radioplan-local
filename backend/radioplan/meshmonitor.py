@@ -41,6 +41,21 @@ DEVICE_ROLES: dict[int, str] = {
 }
 _ROLE_NAME_SET = set(DEVICE_ROLES.values())
 
+# Papéis Meshtastic de infraestrutura / instalação fixa.
+# ROUTER: torre/morro; ROUTER_LATE: cobertura complementar; ROUTER_CLIENT e
+# REPEATER: papéis de infraestrutura (hoje depreciados); CLIENT_BASE: base de
+# telhado/sótão; SENSOR: nó tipicamente estacionário.
+# CLIENT / CLIENT_MUTE / TRACKER etc. podem ser móveis — a flag `mobile` do
+# MeshMonitor (deslocamento >100 m no histórico GPS) continua valendo para eles.
+INFRASTRUCTURE_ROLES = frozenset({
+    "ROUTER",
+    "ROUTER_LATE",
+    "ROUTER_CLIENT",
+    "REPEATER",
+    "CLIENT_BASE",
+    "SENSOR",
+})
+
 # Enum HardwareModel (Yeraze/meshmonitor src/utils/hardwareModel.ts)
 HARDWARE_MODELS: dict[int, str] = {
     0: "UNSET", 1: "TLORA_V2", 2: "TLORA_V1", 3: "TLORA_V2_1_1P6", 4: "TBEAM",
@@ -179,6 +194,54 @@ def normalize_role(raw: Any) -> str:
     if canon in _ROLE_NAME_SET:
         return canon
     return canon
+
+
+def is_infrastructure_role(raw: Any) -> bool:
+    """True para papéis Meshtastic de infraestrutura/instalação fixa."""
+    return normalize_role(raw) in INFRASTRUCTURE_ROLES
+
+
+def has_usable_position_override(node: dict[str, Any]) -> bool:
+    """Override de posição no MeshMonitor indica sítio fixo definido pelo operador."""
+    if not _is_truthy(node.get("positionOverrideEnabled")):
+        return False
+    lat = _to_float(node.get("latitudeOverride"))
+    lon = _to_float(node.get("longitudeOverride"))
+    return lat is not None and lon is not None
+
+
+def should_skip_as_mobile(
+    node: dict[str, Any],
+    role: str,
+    *,
+    skip_mobile: bool,
+    force_included: bool = False,
+) -> bool:
+    """Decide se o nó deve ser pulado pelo filtro 'Pular nós móveis'.
+
+    A flag `mobile` do MeshMonitor NÃO é o papel Meshtastic: ela sobe quando o
+    histórico GPS recente se desloca mais de 100 m (jitter, realocação, etc.).
+    Papéis de infraestrutura e nós com override de posição não são pulados.
+    Inclusão forçada também ignora este filtro.
+    """
+    if not skip_mobile or force_included:
+        return False
+    if not _is_truthy(node.get("mobile")):
+        return False
+    if is_infrastructure_role(role):
+        return False
+    if has_usable_position_override(node):
+        return False
+    return True
+
+
+def validate_node_id(node_id: str) -> str:
+    s = (node_id or "").strip()
+    if not s or len(s) > 64:
+        raise ValueError("node_id inválido.")
+    if not re.fullmatch(r"^[A-Za-z0-9._:!-]+$", s):
+        raise ValueError("node_id inválido: use apenas letras, números e '.', '_', ':', '!' ou '-'.")
+    return s
 
 
 def normalize_hw_model(raw: Any) -> str:
@@ -529,6 +592,7 @@ def plan_sync(
     links = db.list_meshmonitor_links(source_id=source_id)
     links_by_node = {lk["node_id"]: lk for lk in links}
     linked_site_ids = {int(lk["site_id"]) for lk in links if lk.get("site_id") is not None}
+    force_include_ids = {row["node_id"] for row in db.list_meshmonitor_force_include(source_id=source_id)}
 
     dem_cache: dict[tuple[float, float], float | None] = {}
 
@@ -574,6 +638,7 @@ def plan_sync(
                     "protected_fields": [],
                     "possible_match": None,
                     "warnings": [],
+                    "force_included": False,
                 })
                 continue
         else:
@@ -592,20 +657,37 @@ def plan_sync(
         protocol = str(node.get("protocol") or "meshtastic").strip().lower()
         link = links_by_node.get(node_id)
 
+        forced = node_id in force_include_ids
+        warnings: list[str] = []
+        if forced:
+            warnings.append("inclusão forçada pelo usuário")
+
         # ---- Filtros em ordem fixa (§3.6) ----
+        # Inclusão forçada ignora filtros de política (MeshCore, ignorado/oculto
+        # no MeshMonitor, móvel, inatividade, precisão). Continua exigindo
+        # coordenadas válidas para plotar o site. Site apagado no RadioPlan
+        # permanece bloqueado até o usuário reabilitar o vínculo.
         ignore_reason: str | None = None
         if link and link.get("ignored"):
             ignore_reason = "ignorado no RadioPlan (site apagado pelo usuário)"
-        elif skip_meshcore and (protocol == "meshcore" or node_id.lower().startswith("mc:")):
-            ignore_reason = "nó MeshCore (fora do escopo)"
-        elif skip_ignored and _is_truthy(node.get("isIgnored")):
-            ignore_reason = "marcado como ignorado no MeshMonitor"
-        elif skip_hidden and _is_truthy(node.get("hideFromMap")):
-            ignore_reason = "oculto do mapa no MeshMonitor"
-        elif skip_mobile and _is_truthy(node.get("mobile")):
-            ignore_reason = "nó móvel"
+        elif not forced:
+            if skip_meshcore and (protocol == "meshcore" or node_id.lower().startswith("mc:")):
+                ignore_reason = "nó MeshCore (fora do escopo)"
+            elif skip_ignored and _is_truthy(node.get("isIgnored")):
+                ignore_reason = "marcado como ignorado no MeshMonitor"
+            elif skip_hidden and _is_truthy(node.get("hideFromMap")):
+                ignore_reason = "oculto do mapa no MeshMonitor"
+            elif should_skip_as_mobile(node, role, skip_mobile=skip_mobile, force_included=False):
+                ignore_reason = "nó móvel"
+            elif skip_mobile and _is_truthy(node.get("mobile")) and is_infrastructure_role(role):
+                warnings.append(
+                    f"MeshMonitor marcou como móvel, mas o papel {role} é de infraestrutura; o nó foi incluído"
+                )
+            elif skip_mobile and _is_truthy(node.get("mobile")) and has_usable_position_override(node):
+                warnings.append(
+                    "MeshMonitor marcou como móvel, mas há override de posição fixa; o nó foi incluído"
+                )
 
-        warnings: list[str] = []
         ov_enabled = _is_truthy(node.get("positionOverrideEnabled"))
         ov_lat = _to_float(node.get("latitudeOverride"))
         ov_lon = _to_float(node.get("longitudeOverride"))
@@ -621,15 +703,25 @@ def plan_sync(
             gps_alt = _to_float(node.get("altitude"))
 
         if ignore_reason is None:
+            gps_suffix = (
+                " — inclusão forçada ativa, mas o nó não pode ser plotado sem coordenadas válidas"
+                if forced
+                else ""
+            )
             if lat is None or lon is None:
-                ignore_reason = "sem posição GPS"
+                ignore_reason = "sem posição GPS" + gps_suffix
             elif abs(lat) <= 1e-6 and abs(lon) <= 1e-6:
-                ignore_reason = "posição (0,0) inválida"
+                ignore_reason = "posição (0,0) inválida" + gps_suffix
             elif lat < -90.0 or lat > 90.0 or lon < -180.0 or lon > 180.0:
-                ignore_reason = "posição fora da faixa"
-            elif active_only and last_heard is not None and (now_epoch - last_heard) > since_days * 86400:
+                ignore_reason = "posição fora da faixa" + gps_suffix
+            elif (
+                not forced
+                and active_only
+                and last_heard is not None
+                and (now_epoch - last_heard) > since_days * 86400
+            ):
                 ignore_reason = f"sem sinal há mais de {since_days} dias"
-            else:
+            elif not forced:
                 prec_bits = _to_int(node.get("positionPrecisionBits"))
                 if min_prec > 0 and prec_bits is not None and prec_bits > 0 and prec_bits < min_prec:
                     ignore_reason = f"precisão de posição baixa ({prec_bits} bits)"
@@ -647,6 +739,7 @@ def plan_sync(
                 "protected_fields": [],
                 "possible_match": None,
                 "warnings": warnings,
+                "force_included": forced,
             })
             continue
 
@@ -689,6 +782,7 @@ def plan_sync(
                 "protected_fields": [],
                 "possible_match": possible_match,
                 "warnings": warnings,
+                "force_included": forced,
                 "lat": round(lat, 6),
                 "lon": round(lon, 6),
                 "elevation_m": elev,
@@ -828,6 +922,7 @@ def plan_sync(
             "protected_fields": protected_fields,
             "possible_match": None,
             "warnings": warnings,
+            "force_included": forced,
             "lat": round(next_lat, 6),
             "lon": round(next_lon, 6),
             "elevation_m": next_elev,
@@ -882,6 +977,7 @@ def plan_sync(
             "protected_fields": [],
             "possible_match": None,
             "warnings": [],
+            "force_included": nid in force_include_ids,
             "last_heard": lk.get("last_heard"),
         })
 
