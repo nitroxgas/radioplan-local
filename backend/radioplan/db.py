@@ -16,6 +16,8 @@ from typing import Any, Iterator
 
 from .auth import BootstrapAlreadyDoneError
 
+LOCAL_PLACEHOLDER_PASSWORD_HASH = "!local-mode-disabled!"
+
 APP_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -505,9 +507,9 @@ class Database:
                         cur = conn.execute(
                             """
                             INSERT INTO users (id, username, email, display_name, password_hash, role, status, created_at, approved_at)
-                            VALUES (1, 'local', '', 'Administrador Local', '!local-mode-disabled!', 'admin', 'active', ?, ?)
+                            VALUES (1, 'local', '', 'Administrador Local', ?, 'admin', 'active', ?, ?)
                             """,
-                            (now, now),
+                            (LOCAL_PLACEHOLDER_PASSWORD_HASH, now, now),
                         )
                         local_id = int(cur.lastrowid)
                     else:
@@ -1799,6 +1801,24 @@ class Database:
     def _row_to_user(row: sqlite3.Row) -> dict[str, Any]:
         return dict(row)
 
+    def needs_bootstrap(self) -> bool:
+        """True se não há usuários, ou se o único usuário é o placeholder do modo local."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, username, password_hash, role FROM users ORDER BY id ASC"
+            ).fetchall()
+        if len(rows) == 0:
+            return True
+        if len(rows) == 1:
+            row = rows[0]
+            return (
+                int(row["id"]) == 1
+                and row["username"] == "local"
+                and row["password_hash"] == LOCAL_PLACEHOLDER_PASSWORD_HASH
+                and row["role"] == "admin"
+            )
+        return False
+
     def count_users(self) -> int:
         with self._connect() as conn:
             row = conn.execute("SELECT COUNT(*) AS n FROM users").fetchone()
@@ -1865,20 +1885,45 @@ class Database:
             conn.isolation_level = None
             conn.execute("BEGIN IMMEDIATE")
             try:
-                cnt = int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0])
-                if cnt > 0:
-                    raise BootstrapAlreadyDoneError("Já existe administrador cadastrado.")
-                cur = conn.execute(
-                    """
-                    INSERT INTO users (
-                        username, email, display_name, password_hash, role, status,
-                        created_at, approved_at
-                    ) VALUES (?, ?, ?, ?, 'admin', 'active', ?, ?)
-                    """,
-                    (norm, email.strip(), display_name.strip() or norm, password_hash, now, now),
+                rows = conn.execute(
+                    "SELECT id, username, password_hash, role FROM users ORDER BY id ASC"
+                ).fetchall()
+                cnt = len(rows)
+                placeholder = (
+                    cnt == 1
+                    and int(rows[0]["id"]) == 1
+                    and rows[0]["username"] == "local"
+                    and rows[0]["password_hash"] == LOCAL_PLACEHOLDER_PASSWORD_HASH
+                    and rows[0]["role"] == "admin"
                 )
-                admin_id = int(cur.lastrowid)
-                self._migrate_null_owners_in_conn(conn, admin_id)
+                if cnt == 0:
+                    cur = conn.execute(
+                        """
+                        INSERT INTO users (
+                            username, email, display_name, password_hash, role, status,
+                            created_at, approved_at
+                        ) VALUES (?, ?, ?, ?, 'admin', 'active', ?, ?)
+                        """,
+                        (norm, email.strip(), display_name.strip() or norm, password_hash, now, now),
+                    )
+                    admin_id = int(cur.lastrowid)
+                    self._migrate_null_owners_in_conn(conn, admin_id)
+                elif placeholder:
+                    # Promove o placeholder local in-place, preservando id=1, home_site_id e owner_id=1.
+                    conn.execute(
+                        """
+                        UPDATE users
+                        SET username = ?, email = ?, display_name = ?, password_hash = ?,
+                            role = 'admin', status = 'active', approved_at = ?
+                        WHERE id = 1
+                        """,
+                        (norm, email.strip(), display_name.strip() or norm, password_hash, now),
+                    )
+                    conn.execute("DELETE FROM sessions WHERE user_id = 1")
+                    self._migrate_null_owners_in_conn(conn, 1)
+                    admin_id = 1
+                else:
+                    raise BootstrapAlreadyDoneError("Já existe administrador cadastrado.")
                 conn.execute("COMMIT")
             except BaseException:
                 conn.execute("ROLLBACK")

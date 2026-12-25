@@ -563,7 +563,7 @@ def create_app(
     async def lifespan(_app: FastAPI):
         nonlocal jobs
         db.init_db(auth_mode=eff_auth_mode)
-        if eff_auth_mode == "multiuser" and db.count_users() == 0:
+        if eff_auth_mode == "multiuser" and db.needs_bootstrap():
             env_u = (os.environ.get("RADIOPLAN_BOOTSTRAP_ADMIN_USER") or "").strip()
             env_p = os.environ.get("RADIOPLAN_BOOTSTRAP_ADMIN_PASS") or ""
             if env_u and env_p:
@@ -789,7 +789,7 @@ def create_app(
     # ------------------------------------------------------------ Auth & Admin (Fase 3 / Marco 9)
     @app.get("/api/auth/me")
     def auth_me(user: dict[str, Any] | None = Depends(_resolve_current_user)) -> dict[str, Any]:
-        needs_boot = eff_auth_mode == "multiuser" and db.count_users() == 0
+        needs_boot = eff_auth_mode == "multiuser" and db.needs_bootstrap()
         eff_max_res = resolve_user_max_resolution()
         if user is None:
             return {
@@ -849,7 +849,7 @@ def create_app(
     @app.post("/api/auth/register", status_code=201)
     def auth_register(body: AuthRegisterIn, request: Request) -> dict[str, Any]:
         _enforce_auth_rate_limit(request, "register")
-        if eff_auth_mode == "multiuser" and db.count_users() == 0:
+        if eff_auth_mode == "multiuser" and db.needs_bootstrap():
             raise HTTPException(
                 status_code=409,
                 detail="crie primeiro a conta de administrador inicial (bootstrap)",

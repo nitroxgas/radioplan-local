@@ -1,0 +1,45 @@
+=== HEAD ===
+53b462b
+seed local user: (1, 'local', '!local-mode-disabled!', 'admin', 1)
+seed sites owner_id=1: 1
+seed sessions user_id=1: 1
+needs_bootstrap: True
+=== reset-password no placeholder local ===
+Erro: o usuário 'local' ainda é o placeholder do modo local. Use create-admin para promover o administrador.
+reset placeholder rc=1
+=== create-admin promove id=1 ===
+Administrador criado: id=1 username=admincli db=/tmp/hf32_250y/radioplan.db
+create-admin rc=0
+apos create-admin user: (1, 'admincli', 'admin', 'active', 1)
+users: 1
+sites owner_id=1: 1
+sessions user_id=1: 0
+sessions antes do reset: 1
+=== reset-password troca senha e revoga sessao ===
+Senha redefinida: id=1 username=admincli sessoes_revogadas=1
+reset rc=0
+nova senha confere: True
+senha antiga confere: False
+sessions depois do reset: 0
+audit: [('cli_reset_password', '{"username": "admincli", "revoked_sessions": 1}')]
+senha no audit: False
+hash no audit: False
+=== temp db removido ===
+OK
+=== protegidos ===
+=== git status --short ===
+ M backend/radioplan/api.py
+ M backend/radioplan/cli.py
+ M backend/radioplan/db.py
+?? DECISAO_HOTFIX_F3_2.md
+?? DECISAO_HOTFIX_F3_3.md
+?? tests/test_hotfix_f3_2_offline.py
+?? verificacao/hotfix_f3_2_checks.txt
+?? verificacao/hotfix_f3_2_pytest_offline.txt
+=== git diff --stat ===
+ backend/radioplan/api.py |  6 ++--
+ backend/radioplan/cli.py | 57 +++++++++++++++++++++++++++++++++++-
+ backend/radioplan/db.py  | 75 ++++++++++++++++++++++++++++++++++++++----------
+ 3 files changed, 119 insertions(+), 19 deletions(-)
+=== binaries verificacao ===
+(fim)
