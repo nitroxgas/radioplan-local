@@ -6,11 +6,13 @@ import {
   filterPreviewItems,
   formatDiffSummary,
   formatUnixSecondsLocal,
+  ignoreReasonNeedsCoordinates,
   tokenPlaceholder,
 } from "../lib/meshmonitorHelpers";
 import type {
   MeshMonitorAction,
   MeshMonitorConfig,
+  MeshMonitorForceIncludeRecord,
   MeshMonitorLinkRecord,
   MeshMonitorPreviewResult,
   MeshMonitorStatus,
@@ -35,6 +37,8 @@ export function MeshMonitorModal({ open, onClose, onSynced }: MeshMonitorModalPr
   const [cfg, setCfg] = useState<MeshMonitorConfig | null>(null);
   const [status, setStatus] = useState<MeshMonitorStatus | null>(null);
   const [ignored, setIgnored] = useState<MeshMonitorLinkRecord[]>([]);
+  const [forceInclude, setForceInclude] = useState<MeshMonitorForceIncludeRecord[]>([]);
+  const [showForceInclude, setShowForceInclude] = useState(true);
   const [tokenInput, setTokenInput] = useState("");
   const [showFilters, setShowFilters] = useState(false);
   const [showIgnored, setShowIgnored] = useState(false);
@@ -46,14 +50,16 @@ export function MeshMonitorModal({ open, onClose, onSynced }: MeshMonitorModalPr
 
   async function loadAll() {
     try {
-      const [c, s, ig] = await Promise.all([
+      const [c, s, ig, fi] = await Promise.all([
         api.meshmonitorGetConfig(),
         api.meshmonitorStatus(),
         api.meshmonitorIgnored(),
+        api.meshmonitorForceIncludeList(),
       ]);
       setCfg(c);
       setStatus(s);
       setIgnored(ig);
+      setForceInclude(fi);
     } catch (err) {
       setFeedback({ kind: "err", text: err instanceof Error ? err.message : "Erro ao carregar configuração." });
     }
@@ -187,9 +193,14 @@ export function MeshMonitorModal({ open, onClose, onSynced }: MeshMonitorModalPr
     try {
       const res = await api.meshmonitorSync();
       setPreview(res);
-      const [st, ig] = await Promise.all([api.meshmonitorStatus(), api.meshmonitorIgnored()]);
+      const [st, ig, fi] = await Promise.all([
+        api.meshmonitorStatus(),
+        api.meshmonitorIgnored(),
+        api.meshmonitorForceIncludeList(),
+      ]);
       setStatus(st);
       setIgnored(ig);
+      setForceInclude(fi);
       await onSynced();
       setFeedback({
         kind: "ok",
@@ -198,6 +209,36 @@ export function MeshMonitorModal({ open, onClose, onSynced }: MeshMonitorModalPr
     } catch (err) {
       setStatus(await api.meshmonitorStatus());
       setFeedback({ kind: "err", text: err instanceof Error ? err.message : "Erro na sincronização." });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function refreshPreviewIfOpen() {
+    if (!preview) return;
+    const res = await api.meshmonitorPreview();
+    setPreview(res);
+  }
+
+  async function handleToggleForceInclude(nodeId: string, currentlyForced: boolean) {
+    setBusy(currentlyForced ? "Removendo inclusão forçada..." : "Forçando inclusão do nó...");
+    setFeedback(null);
+    try {
+      if (currentlyForced) {
+        await api.meshmonitorForceIncludeRemove(nodeId, cfg?.source_id);
+      } else {
+        await api.meshmonitorForceIncludeAdd(nodeId, cfg?.source_id);
+      }
+      setForceInclude(await api.meshmonitorForceIncludeList());
+      await refreshPreviewIfOpen();
+      setFeedback({
+        kind: "ok",
+        text: currentlyForced
+          ? "Nó " + nodeId + " removido da inclusão forçada. A lista vale nas próximas sincronizações."
+          : "Nó " + nodeId + " marcado para inclusão forçada. A escolha permanece nas próximas sincronizações.",
+      });
+    } catch (err) {
+      setFeedback({ kind: "err", text: err instanceof Error ? err.message : "Erro ao atualizar inclusão forçada." });
     } finally {
       setBusy(null);
     }
@@ -220,7 +261,7 @@ export function MeshMonitorModal({ open, onClose, onSynced }: MeshMonitorModalPr
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 text-xs text-slate-100">
-      <div className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
+      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
           <div className="flex items-center gap-2">
             <Radio className="h-4 w-4 text-sky-400" />
@@ -360,7 +401,7 @@ export function MeshMonitorModal({ open, onClose, onSynced }: MeshMonitorModalPr
                         checked={cfg.skip_mobile}
                         onChange={(e) => setCfg({ ...cfg, skip_mobile: e.target.checked })}
                       />
-                      Pular nós móveis (mobile=1)
+                      Pular nós móveis (flag mobile do MeshMonitor; papéis de infraestrutura como ROUTER, ROUTER_LATE, REPEATER e CLIENT_BASE não são pulados)
                     </label>
                     <label className="flex items-center gap-2 text-slate-300">
                       <input
@@ -541,11 +582,15 @@ export function MeshMonitorModal({ open, onClose, onSynced }: MeshMonitorModalPr
                           <th className="px-2 py-1.5">Node ID</th>
                           <th className="px-2 py-1.5">Papel</th>
                           <th className="px-2 py-1.5">Ação / Detalhes</th>
+                          <th className="px-2 py-1.5">Inclusão</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-800/70">
                         {filteredItems.map((it) => {
                           const diffs = formatDiffSummary(it.diff);
+                          const forced = Boolean(it.force_included);
+                          const canToggle = it.node_id !== "?" && it.action !== "missing";
+                          const needsCoords = it.action === "ignored" && ignoreReasonNeedsCoordinates(it.reason);
                           return (
                             <tr key={it.action + "-" + it.node_id} className="hover:bg-slate-900/50">
                               <td className="px-2 py-1.5 font-medium text-slate-100">
@@ -563,6 +608,14 @@ export function MeshMonitorModal({ open, onClose, onSynced }: MeshMonitorModalPr
                                   {ACTION_BADGES[it.action].label}
                                 </span>{" "}
                                 <span className="text-slate-300">{it.reason}</span>
+                                {forced && (
+                                  <div className="mt-0.5 text-[10px] text-sky-300">inclusão forçada</div>
+                                )}
+                                {needsCoords && (
+                                  <div className="mt-0.5 text-[10px] text-amber-300">
+                                    Sem coordenadas válidas o site não pode ser plotado no mapa. Informe GPS ou override de posição no MeshMonitor.
+                                  </div>
+                                )}
                                 {diffs.length > 0 && (
                                   <div className="mt-0.5 text-[10px] text-sky-300">{diffs.join(" · ")}</div>
                                 )}
@@ -575,12 +628,27 @@ export function MeshMonitorModal({ open, onClose, onSynced }: MeshMonitorModalPr
                                   <div className="mt-0.5 text-[10px] text-amber-400">{it.warnings.join(" · ")}</div>
                                 )}
                               </td>
+                              <td className="px-2 py-1.5">
+                                {canToggle ? (
+                                  <label className="inline-flex items-center gap-1.5 text-[10px] text-slate-300">
+                                    <input
+                                      type="checkbox"
+                                      checked={forced}
+                                      disabled={!!busy}
+                                      onChange={() => void handleToggleForceInclude(it.node_id, forced)}
+                                    />
+                                    Forçar
+                                  </label>
+                                ) : (
+                                  <span className="text-slate-600">—</span>
+                                )}
+                              </td>
                             </tr>
                           );
                         })}
                         {filteredItems.length === 0 && (
                           <tr>
-                            <td colSpan={4} className="px-2 py-4 text-center text-slate-500">
+                            <td colSpan={5} className="px-2 py-4 text-center text-slate-500">
                               Nenhum item corresponde ao filtro.
                             </td>
                           </tr>
@@ -588,6 +656,46 @@ export function MeshMonitorModal({ open, onClose, onSynced }: MeshMonitorModalPr
                       </tbody>
                     </table>
                   </div>
+                </div>
+              )}
+
+              {forceInclude.length > 0 && (
+                <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
+                  <button
+                    type="button"
+                    onClick={() => setShowForceInclude((v) => !v)}
+                    className="flex w-full items-center justify-between font-semibold text-slate-200"
+                  >
+                    <span>Nós com inclusão forçada ({forceInclude.length})</span>
+                    {showForceInclude ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                  </button>
+                  {showForceInclude && (
+                    <div className="mt-2 flex flex-col gap-1.5">
+                      <p className="text-[11px] text-slate-400">
+                        Estes nós entram na sincronização mesmo se os filtros padrão os ignorariam.
+                        Sem coordenadas GPS válidas, o nó continua sem ser plotado até haver posição.
+                      </p>
+                      {forceInclude.map((row) => (
+                        <div
+                          key={row.source_id + ":" + row.node_id}
+                          className="flex items-center justify-between rounded border border-slate-800 bg-slate-900/60 px-2.5 py-1.5 text-[11px]"
+                        >
+                          <div>
+                            <span className="font-mono text-slate-200">{row.node_id}</span>{" "}
+                            <span className="text-slate-400">(source: {row.source_id})</span>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={!!busy}
+                            onClick={() => void handleToggleForceInclude(row.node_id, true)}
+                            className="rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-slate-200 hover:bg-slate-700"
+                          >
+                            Remover
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 

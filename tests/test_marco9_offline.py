@@ -447,7 +447,7 @@ ROUTE_PERMISSION_MATRIX: dict[tuple[str, str], str] = {
     ("PATCH", "/api/antennas/{antenna_id:int}"): "can_write",
     ("DELETE", "/api/antennas/{antenna_id:int}"): "can_write",
     ("GET", "/api/antennas/{antenna_id:int}/download.ant"): "can_read_private_hdr",
-    # MeshMonitor (12 rotas -> admin)
+    # MeshMonitor (15 rotas -> admin)
     ("GET", "/api/integrations/meshmonitor/config"): "admin",
     ("PUT", "/api/integrations/meshmonitor/config"): "admin",
     ("PUT", "/api/integrations/meshmonitor/token"): "admin",
@@ -458,6 +458,9 @@ ROUTE_PERMISSION_MATRIX: dict[tuple[str, str], str] = {
     ("GET", "/api/integrations/meshmonitor/status"): "admin",
     ("GET", "/api/integrations/meshmonitor/links"): "admin",
     ("GET", "/api/integrations/meshmonitor/ignored"): "admin",
+    ("GET", "/api/integrations/meshmonitor/force-include"): "admin",
+    ("POST", "/api/integrations/meshmonitor/force-include"): "admin",
+    ("DELETE", "/api/integrations/meshmonitor/force-include/{node_id}"): "admin",
     ("POST", "/api/integrations/meshmonitor/links/{node_id}/unignore"): "admin",
     ("POST", "/api/integrations/meshmonitor/links/{node_id}/reset-manual"): "admin",
 }
@@ -503,6 +506,8 @@ def test_m9_3_permissions_isolation_a1_a2_a3_a5(tmp_path: Path, monkeypatch: pyt
     assert user_a.delete("/api/cache/regional/all").status_code == 403
     assert user_a.get("/api/integrations/meshmonitor/config").status_code == 403
     assert user_a.post("/api/integrations/meshmonitor/sync").status_code == 403
+    assert user_a.get("/api/integrations/meshmonitor/force-include").status_code == 403
+    assert user_a.post("/api/integrations/meshmonitor/force-include", json={"node_id": "!14ab1639"}).status_code == 403
     assert user_a.get("/api/cache/regional/status").status_code == 200
 
     # User comum não pode criar recurso is_public=True -> 403

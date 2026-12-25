@@ -372,6 +372,7 @@ export interface MeshMonitorPreviewItem {
   elevation_m?: number | null;
   group_name?: string;
   last_heard?: number | null;
+  force_included?: boolean;
 }
 
 export interface MeshMonitorPreviewResult {
@@ -419,6 +420,12 @@ export interface MeshMonitorLinkRecord {
   manual_group: boolean;
   manual_description: boolean;
   ignored: boolean;
+  created_at: string;
+}
+
+export interface MeshMonitorForceIncludeRecord {
+  source_id: string;
+  node_id: string;
   created_at: string;
 }
 

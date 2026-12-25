@@ -19,6 +19,7 @@ import type {
   RegionalCacheStatus,
   SiteRecord,
   MeshMonitorConfig,
+  MeshMonitorForceIncludeRecord,
   MeshMonitorLinkRecord,
   MeshMonitorPreviewResult,
   MeshMonitorStatus,
@@ -535,5 +536,22 @@ export const api = {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ source_id: sourceId ?? null, fields: fields ?? null }),
       }
+    ),
+
+  meshmonitorForceIncludeList: () =>
+    reqJson<MeshMonitorForceIncludeRecord[]>("/api/integrations/meshmonitor/force-include"),
+
+  meshmonitorForceIncludeAdd: (nodeId: string, sourceId?: string) =>
+    reqJson<MeshMonitorForceIncludeRecord>("/api/integrations/meshmonitor/force-include", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ node_id: nodeId, source_id: sourceId ?? null }),
+    }),
+
+  meshmonitorForceIncludeRemove: (nodeId: string, sourceId?: string) =>
+    reqJson<{ ok: boolean; source_id: string; node_id: string }>(
+      `/api/integrations/meshmonitor/force-include/${encodeURIComponent(nodeId)}` +
+        (sourceId ? `?source_id=${encodeURIComponent(sourceId)}` : ""),
+      { method: "DELETE" }
     ),
 };

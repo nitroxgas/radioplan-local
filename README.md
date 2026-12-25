@@ -32,6 +32,9 @@ npm run build   # gera em ../backend/radioplan/static_app/
 .venv/bin/pytest -v -m "network" -s
 ```
 
+## MeshMonitor: nós móveis e inclusão forçada
+O filtro **Pular nós móveis** usa a flag `mobile` do MeshMonitor (deslocamento GPS > 100 m), não o papel Meshtastic. Roteadores e bases (`ROUTER`, `ROUTER_LATE`, `ROUTER_CLIENT`, `REPEATER`, `CLIENT_BASE`, `SENSOR`) não são pulados por essa flag. Na prévia, marque **Forçar** para incluir um nó específico; a lista permanece nas sincronizações seguintes. Sem coordenadas GPS válidas o nó continua sem ser plotado.
+
 ## Deploy em LXC / Linux (junto com o MeshMonitor)
 
 O RadioPlan Local roda em Python 3.12+ com `.venv` isolado (sem Docker e sem Node.js em runtime) na porta padrão **8765**, convivendo sem conflito com o MeshMonitor na porta **3001** (mesmo LXC via `http://127.0.0.1:3001` ou via LAN/Tailscale).
