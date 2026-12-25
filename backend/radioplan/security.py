@@ -31,8 +31,8 @@ CSP_HEADER_VALUE = (
     "style-src 'self' 'unsafe-inline'; "
     "worker-src 'self' blob:; "
     "child-src 'self' blob:; "
-    "img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://server.arcgisonline.com; "
-    "connect-src 'self' blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://server.arcgisonline.com; "
+    "img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://*.tile.opentopomap.org https://server.arcgisonline.com https://*.basemaps.cartocdn.com; "
+    "connect-src 'self' blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://*.tile.opentopomap.org https://server.arcgisonline.com https://*.basemaps.cartocdn.com; "
     "font-src 'self' data:; "
     "object-src 'none'; "
     "frame-ancestors 'none'; "
@@ -223,7 +223,7 @@ def build_security_headers(include_hsts: bool) -> dict[str, str]:
     headers = {
         "X-Content-Type-Options": "nosniff",
         "X-Frame-Options": "DENY",
-        "Referrer-Policy": "same-origin",
+        "Referrer-Policy": "strict-origin-when-cross-origin",
         "Permissions-Policy": "geolocation=(), microphone=(), camera=()",
         "Content-Security-Policy": CSP_HEADER_VALUE,
     }

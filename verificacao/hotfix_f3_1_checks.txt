@@ -1,0 +1,41 @@
+=== HEAD ===
+45dacdb
+=== systemd-analyze --user verify deploy/radioplan-local.service ===
+radioplan-local.service: Command /opt/radioplan/.venv/bin/python is not executable: No such file or directory
+systemd-analyze rc=1
+=== service order ===
+11:Environment=RADIOPLAN_HOST=127.0.0.1
+12:Environment=RADIOPLAN_PORT=8765
+13:Environment=RADIOPLAN_DATA_DIR=/opt/radioplan/data
+14:EnvironmentFile=-/etc/radioplan-local.env
+15:UMask=0077
+19:NoNewPrivileges=true
+20:PrivateTmp=true
+=== smoke HTTP local ===
+--- GET / ---
+HTTP/1.1 200 OK
+referrer-policy: strict-origin-when-cross-origin
+content-security-policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; child-src 'self' blob:; img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://*.tile.opentopomap.org https://server.arcgisonline.com https://*.basemaps.cartocdn.com; connect-src 'self' blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://*.tile.opentopomap.org https://server.arcgisonline.com https://*.basemaps.cartocdn.com; font-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'
+--- GET /api/health ---
+HTTP/1.1 200 OK
+referrer-policy: strict-origin-when-cross-origin
+content-security-policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; child-src 'self' blob:; img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://*.tile.opentopomap.org https://server.arcgisonline.com https://*.basemaps.cartocdn.com; connect-src 'self' blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://*.tile.opentopomap.org https://server.arcgisonline.com https://*.basemaps.cartocdn.com; font-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'
+=== orphan check ===
+OK: zero processos orfaos
+=== git status --short ===
+ M backend/radioplan/security.py
+ M deploy/radioplan-local.service
+ M tests/test_marco11_offline.py
+ M tests/test_marco9_offline.py
+?? DECISAO_HOTFIX_F3_1.md
+?? verificacao/hotfix_f3_1_checks.txt
+?? verificacao/hotfix_f3_1_pytest_offline.txt
+=== git diff --stat ===
+ backend/radioplan/security.py  |  6 +++---
+ deploy/radioplan-local.service |  2 +-
+ tests/test_marco11_offline.py  | 31 ++++++++++++++++++++++++++++++-
+ tests/test_marco9_offline.py   |  2 +-
+ 4 files changed, 35 insertions(+), 6 deletions(-)
+=== frontend/static_app unchanged? ===
+=== verificacao binaries ===
+(fim binaries)

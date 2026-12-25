@@ -714,7 +714,7 @@ def test_m9_4_combined_pdf_kv_table_no_overlap(tmp_path: Path):
 
     pdf_file = tmp_path / "combined_m9.pdf"
     pdf_file.write_bytes(pdf_bytes)
-    txt = subprocess.check_output(["pdftotext", "-enc", "UTF-8", str(pdf_file), "-"], text=True)
+    txt = subprocess.check_output(["pdftotext", "-enc", "UTF-8", str(pdf_file), "-"], text=True, encoding="utf-8")
     assert "População Coberta (sem dupla contagem)" in txt
     assert "Forte:" in txt
     assert "?" not in txt

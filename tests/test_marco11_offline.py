@@ -174,7 +174,7 @@ def test_m11_trusted_proxies_xff_right_to_left_and_security_headers(tmp_path: Pa
         assert r.status_code == 200
         assert r.headers["x-content-type-options"] == "nosniff"
         assert r.headers["x-frame-options"] == "DENY"
-        assert r.headers["referrer-policy"] == "same-origin"
+        assert r.headers["referrer-policy"] == "strict-origin-when-cross-origin"
         assert "geolocation=()" in r.headers["permissions-policy"]
         csp = r.headers["content-security-policy"]
         assert "worker-src 'self' blob:" in csp
@@ -182,6 +182,22 @@ def test_m11_trusted_proxies_xff_right_to_left_and_security_headers(tmp_path: Pa
         assert "script-src 'self';" in csp
         assert "https://*.tile.openstreetmap.org" in csp
         assert "https://server.arcgisonline.com" in csp
+        directives = {}
+        for part in csp.split(";"):
+            toks = part.strip().split()
+            if toks:
+                directives[toks[0]] = toks[1:]
+        basemap_hosts = (
+            "https://tile.openstreetmap.org",
+            "https://*.tile.openstreetmap.org",
+            "https://*.tile.opentopomap.org",
+            "https://server.arcgisonline.com",
+            "https://*.basemaps.cartocdn.com",
+        )
+        for directive in ("img-src", "connect-src"):
+            for host in basemap_hosts:
+                assert host in directives[directive], f"{host} ausente em {directive}"
+        assert directives["script-src"] == ["'self'"]
         assert "strict-transport-security" not in {k.lower() for k in r.headers.keys()}
 
     # HSTS quando RADIOPLAN_COOKIE_SECURE=1
@@ -320,3 +336,16 @@ def test_m11_job_concurrency_atomic_and_user_quotas_including_csv(tmp_path: Path
         # Admin é ilimitado (cria 5 sites mesmo com cota=3)
         for i in range(5):
             assert admin.post("/api/sites", json={"name": f"Adm{i}", "lat": -23.50 - i * 0.01, "lon": -46.60}).status_code == 201
+
+def test_hotfix_f3_1_service_environmentfile_after_environment_defaults():
+    from pathlib import Path as _P
+    unit = (_P(__file__).resolve().parents[1] / "deploy" / "radioplan-local.service").read_text(encoding="utf-8")
+    lines = [ln.strip() for ln in unit.splitlines()]
+    env_idxs = [i for i, ln in enumerate(lines) if ln.startswith("Environment=")]
+    file_idxs = [i for i, ln in enumerate(lines) if ln.startswith("EnvironmentFile=")]
+    assert env_idxs, "nenhuma diretiva Environment= encontrada"
+    assert file_idxs, "nenhuma diretiva EnvironmentFile= encontrada"
+    assert min(file_idxs) > max(env_idxs), (
+        f"EnvironmentFile= deve vir depois da última Environment= (env={env_idxs}, file={file_idxs})"
+    )
+    assert "EnvironmentFile=-/etc/radioplan-local.env" in lines
