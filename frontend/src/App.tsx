@@ -46,7 +46,7 @@ export function App() {
   const mapRef = useRef<MapViewHandle | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [activeTab, setActiveTab] = useState<ActiveTab>("sites");
-  const [baseMap, setBaseMap] = useState<BaseMapId>("osm");
+  const [baseMap, setBaseMap] = useState<BaseMapId>("satellite");
 
   const [authMe, setAuthMe] = useState<AuthMeResponse | null>(null);
   const [authLoaded, setAuthLoaded] = useState(false);

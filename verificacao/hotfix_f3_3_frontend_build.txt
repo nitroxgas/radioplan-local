@@ -1,0 +1,71 @@
+=== frontend build ===
+
+> radioplan-frontend@0.3.0 test:units
+> node --experimental-strip-types --test src/lib/rfUnits.test.ts src/lib/antennaGeometry.test.ts src/lib/mapExportHelpers.test.ts src/lib/meshmonitorHelpers.test.ts src/lib/siteSort.test.ts src/lib/authHelpers.test.ts
+
+✔ rotação polar e interpolação circular 359° -> 0° (3.954599ms)
+✔ sampleVerticalAtten usa plano real ou estimativa suave quando nulo (0.235334ms)
+✔ build3DMeshQuads gera 36x18=648 quads ordenados por profundidade e reage à câmera (5.1611ms)
+✔ CANONICAL_RESOLUTIONS mantém ordem canônica das 5 resoluções (1.082933ms)
+✔ isResolutionAllowed libera tudo quando maxUserResolution é null (admin/local) (0.174067ms)
+✔ isResolutionAllowed e clampResolution respeitam teto dinâmico (B4) (0.093881ms)
+✔ deriveAuthCapabilities diferencia local vs multiuser (anon) (0.138623ms)
+✔ NB1: isPixelArrayBlankOrBlack exige >= 85% vazio/preto e não dá falso positivo em mapas reais (4.777026ms)
+✔ NB2: computeMetricScaleBar escolhe valores métricos redondos (1/2/5 * 10^n) (0.243513ms)
+✔ NB5: layoutMarkerLabels evita colisão entre rótulos de 2+ sites muito próximos (0.523513ms)
+✔ formatDiffSummary formata diffs em PT-BR (0.824195ms)
+✔ filterPreviewItems filtra por ação e busca (0.209365ms)
+✔ tokenPlaceholder nunca expõe segredo e indica fonte (0.148028ms)
+✔ protectedFieldsFromLink inclui elevation (D-4) (0.564192ms)
+✔ conversões 50 ohm coerentes com M1 (0.769595ms)
+✔ round-trip W <-> dBm e dBm <-> uV sem drift (20 alternâncias) (0.166814ms)
+✔ NB6: formatWatts adaptativo nunca exibe '0' para potência muito baixa (0.328378ms)
+✔ entradas inválidas rejeitadas (0.291953ms)
+✔ sortSitesAlpha não muta o array original (7.709601ms)
+✔ sortSitesAlpha respeita acentos pt-BR (0.235103ms)
+✔ sortSitesAlpha ordena números naturalmente (0.509823ms)
+✔ sortSitesAlpha é case-insensitive (0.150814ms)
+✔ sortSitesAlpha desempata homônimos por id (0.236261ms)
+ℹ tests 23
+ℹ suites 0
+ℹ pass 23
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 121.199857
+
+> radioplan-frontend@0.3.0 build
+> vite build
+
+vite v6.4.6 building for production...
+transforming...
+✓ 1654 modules transformed.
+rendering chunks...
+computing gzip size...
+../backend/radioplan/static_app/index.html                     0.83 kB │ gzip:   0.51 kB
+../backend/radioplan/static_app/assets/index-yTexdXA8.css     94.26 kB │ gzip:  15.20 kB
+../backend/radioplan/static_app/assets/index-BzGld_QZ.js   1,493.64 kB │ gzip: 405.77 kB
+
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-manualchunks
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+✓ built in 3.67s
+build rc=0
+=== static_app/assets ===
+total 1564
+drwxr-xr-x 2 box box    4096 Dec 24 21:27 .
+drwxr-xr-x 3 box box    4096 Dec 24 21:27 ..
+-rw-r--r-- 1 box box 1493641 Dec 24 21:27 index-BzGld_QZ.js
+-rw-r--r-- 1 box box   94264 Dec 24 21:27 index-yTexdXA8.css
+=== dist check ===
+OK: zero dist/
+=== default baseMap no bundle ===
+useState(ye)
+useState()
+useState()
+useState(null)
+useState(null)
+js files: ['index-BzGld_QZ.js']
+index-BzGld_QZ.js satellite occurrences: 3
